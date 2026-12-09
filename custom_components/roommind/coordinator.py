@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from collections.abc import Callable, Iterable
 from datetime import timedelta
@@ -94,6 +95,7 @@ from .control.mpc_controller import (
 from .control.residual_heat import compute_residual_heat, mean_rebound, residual_tau
 from .control.solar import compute_q_solar_norm
 from .control.thermal_model import RoomModelManager
+from .fork import validate_temperature_celsius
 from .managers.ac_coil_dry_manager import AcCoilDryManager, CoilDryRoomResult
 from .managers.ac_dry_manager import AcDryManager, AcDryRoomResult, dry_stop_temp
 from .managers.air_quality_manager import AirQualityTracker, VentilationController
@@ -157,7 +159,7 @@ from .utils.schedule_utils import (
     resolve_schedule_index,
     set_band_sides,
 )
-from .utils.sensor_utils import read_sensor_value
+from .utils.sensor_utils import read_sensor_reading, read_sensor_value
 from .utils.temp_utils import celsius_delta_to_ha, celsius_to_ha_temp, ha_temp_to_celsius, ha_temp_unit_str
 
 _LOGGER = logging.getLogger(__name__)
@@ -480,9 +482,11 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         settings = store.get_settings()
         outdoor_sensor_id = settings.get("outdoor_temp_sensor")
         raw_outdoor = read_sensor_value(self.hass, outdoor_sensor_id, "global", "outdoor temperature")
-        self.outdoor_temp = (
+        converted_outdoor = (
             ha_temp_to_celsius(self.hass, raw_outdoor, entity_id=outdoor_sensor_id) if raw_outdoor is not None else None
         )
+        # fork-hook: H11 — validation des capteurs (S18)
+        self.outdoor_temp = validate_temperature_celsius(converted_outdoor).value
         self.outdoor_humidity = read_sensor_value(
             self.hass, settings.get("outdoor_humidity_sensor"), "global", "outdoor humidity"
         )
@@ -744,23 +748,38 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         self,
         room: dict,
         area_id: str,
-    ) -> tuple[float | None, float | None, float | None, bool]:
+    ) -> tuple[float | None, float | None, float | None, bool, str | None]:
         """Read temperature and humidity sensors for a room.
 
-        Returns (current_temp, current_temp_raw, current_humidity, has_external_sensor).
+        Returns
+        -------
+        (current_temp, current_temp_raw, current_humidity, has_external_sensor, sensor_reason)
+        ``sensor_reason`` is ``None`` when the temperature is usable, otherwise
+        the neutral reason a value was rejected (see the fork validation).
         """
         temp_sensor_id = room.get("temperature_sensor")
         has_external_sensor = bool(temp_sensor_id)
 
-        raw_temp = read_sensor_value(self.hass, temp_sensor_id, area_id, "temperature")
+        # fork-hook: H11 — validation des capteurs (S18)
+        reading = read_sensor_reading(self.hass, temp_sensor_id, area_id, "temperature")
+        raw_temp = reading.value
+        sensor_reason = reading.reason
         current_temp = (
             ha_temp_to_celsius(self.hass, raw_temp, entity_id=temp_sensor_id) if raw_temp is not None else None
         )
+        if current_temp is not None:
+            validated = validate_temperature_celsius(current_temp)
+            current_temp = validated.value
+            if validated.reason is not None:
+                sensor_reason = validated.reason
 
         # Fallback: read current_temperature from first thermostat/AC if no external sensor
         if current_temp is None and not has_external_sensor:
             raw_dev = self._read_device_temp(room)
-            current_temp = ha_temp_to_celsius(self.hass, raw_dev) if raw_dev is not None else None
+            if raw_dev is not None:
+                validated = validate_temperature_celsius(ha_temp_to_celsius(self.hass, raw_dev))
+                current_temp = validated.value
+                sensor_reason = validated.reason
 
         # --- Sensor dropout fallback: use cached temp if fresh enough ---
         current_temp_raw = current_temp  # preserve original for EKF/history
@@ -768,6 +787,10 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         if current_temp is not None:
             self._last_valid_temps[area_id] = (current_temp, time.monotonic())
             self._had_valid_temp.add(area_id)
+        elif sensor_reason is not None:
+            # An unusable reading is not masked by an older cached value: the
+            # room stays in safe fallback until a valid reading comes back.
+            self._last_valid_temps.pop(area_id, None)
         elif area_id in self._last_valid_temps:
             cached_temp, cached_ts = self._last_valid_temps[area_id]
             if time.monotonic() - cached_ts < MAX_SENSOR_STALENESS:
@@ -783,7 +806,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
 
         current_humidity = read_sensor_value(self.hass, room.get("humidity_sensor"), area_id, "humidity")
 
-        return current_temp, current_temp_raw, current_humidity, has_external_sensor
+        return current_temp, current_temp_raw, current_humidity, has_external_sensor, sensor_reason
 
     def _resolve_outdoor_temp(self, settings: dict) -> tuple[float | None, str]:
         """Return (temp, source) for the current cycle.
@@ -811,8 +834,10 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 temp_attr = ws.attributes.get("temperature")
                 if isinstance(temp_attr, (int, float)) and not isinstance(temp_attr, bool):
                     converted = ha_temp_to_celsius(self.hass, float(temp_attr), entity_id=weather_eid)
-                    if converted is not None:
-                        return converted, "weather"
+                    # fork-hook: H11 — validation des capteurs (S18)
+                    validated = validate_temperature_celsius(converted)
+                    if validated.value is not None:
+                        return validated.value, "weather"
 
         return None, "none"
 
@@ -1053,7 +1078,9 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         if not room.get("is_outdoor", False):
             room = await self._async_adopt_device_setpoints(room, settings)
 
-        current_temp, current_temp_raw, current_humidity, has_external_sensor = self._read_room_sensors(room, area_id)
+        current_temp, current_temp_raw, current_humidity, has_external_sensor, sensor_reason = (
+            self._read_room_sensors(room, area_id)
+        )
 
         # --- Outdoor room: skip all control logic ---
         if room.get("is_outdoor", False):
@@ -1063,6 +1090,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 "current_temp": current_temp,
                 "current_temp_raw": current_temp_raw,
                 "current_humidity": current_humidity,
+                **({"sensor_status": sensor_reason} if sensor_reason else {}),
                 "target_temp": None,
                 "heat_target": None,
                 "cool_target": None,
@@ -1873,6 +1901,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             current_temp=current_temp,
             current_temp_raw=current_temp_raw,
             current_humidity=current_humidity,
+            sensor_reason=sensor_reason,
             target_temp=target_temp,
             direct_target=controller.direct_target(mode, target_temp) if target_temp is not None else None,
             preheat=controller.preheat if controller.preheat and controller.preheat["mode"] == mode else None,
@@ -2141,7 +2170,9 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             and not ac_drying
             and hold_running is None
             and current_temp_raw is not None
+            and math.isfinite(current_temp_raw)
             and self.outdoor_temp_effective is not None
+            and math.isfinite(self.outdoor_temp_effective)
         ):
             can_heat, can_cool = get_can_heat_cool(room, acs_can_heat=check_acs_can_heat(self.hass, room))
             self._ekf_training.process(
@@ -2242,6 +2273,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         current_temp: float | None,
         current_temp_raw: float | None,
         current_humidity: float | None,
+        sensor_reason: str | None = None,
         target_temp: float | None,
         direct_target: float | None = None,
         preheat: dict[str, Any] | None = None,
@@ -2323,6 +2355,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             "current_temp": current_temp,
             "current_temp_raw": current_temp_raw,
             "current_humidity": current_humidity,
+            **({"sensor_status": sensor_reason} if sensor_reason else {}),
             "target_temp": target_temp,
             "heat_target": targets.heat,
             "cool_target": targets.cool,
