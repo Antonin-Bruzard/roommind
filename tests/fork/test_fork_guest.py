@@ -389,6 +389,44 @@ async def test_switch_identity_and_restored_state(hass, guest_store):
 
 
 @pytest.mark.asyncio
+async def test_switch_attributes_expose_guest_rooms_and_end_date(hass, guest_store):
+    """Chambres d'amis et date de fin sont lisibles par tous, sans planning ni personne."""
+    await guest_store.async_set_section(
+        SECTION_GUEST,
+        {
+            "guest_rooms": [GUEST_AREA],
+            "guest_schedules": {GUEST_AREA: GUEST_SCHEDULE},
+            "end_date": "2026-12-31",
+        },
+    )
+    entity = RoomMindGuestModeSwitch(_switch_coordinator(hass), guest_store)
+
+    assert entity.extra_state_attributes == {"guest_rooms": [GUEST_AREA], "end_date": "2026-12-31"}
+    exported = str(entity.extra_state_attributes)
+    assert GUEST_SCHEDULE not in exported
+
+
+@pytest.mark.asyncio
+async def test_switch_attributes_follow_a_guest_config_change(hass, guest_store):
+    entity = RoomMindGuestModeSwitch(_switch_coordinator(hass), guest_store)
+    assert entity.extra_state_attributes == {"guest_rooms": [GUEST_AREA], "end_date": None}
+
+    await guest_store.async_set_section(
+        SECTION_GUEST,
+        {
+            "guest_rooms": [GUEST_AREA, OTHER_AREA],
+            "guest_schedules": {GUEST_AREA: GUEST_SCHEDULE, OTHER_AREA: "schedule.other_guest"},
+            "end_date": "2026-12-31",
+        },
+    )
+
+    assert entity.extra_state_attributes == {
+        "guest_rooms": [GUEST_AREA, OTHER_AREA],
+        "end_date": "2026-12-31",
+    }
+
+
+@pytest.mark.asyncio
 async def test_switch_turn_on_and_off_persist(hass, guest_store):
     coordinator = _switch_coordinator(hass)
     coordinator.hass.auth.async_get_user.return_value = SimpleNamespace(is_admin=True)

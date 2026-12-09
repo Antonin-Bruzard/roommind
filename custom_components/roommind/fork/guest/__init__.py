@@ -24,11 +24,12 @@ from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from ...const import DOMAIN
-from ..store import FORK_DATA_KEY, ForkStore
+from ..store import FORK_DATA_KEY, SIGNAL_GUEST_UPDATED, ForkStore
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -160,10 +161,28 @@ class RoomMindGuestModeSwitch(CoordinatorEntity, SwitchEntity):
         self._attr_icon = "mdi:account-multiple-check"
         self.entity_id = GUEST_MODE_ENTITY_ID
 
+    async def async_added_to_hass(self) -> None:
+        """Se rafraichit quand la configuration invite change (config/set)."""
+        await super().async_added_to_hass()
+        self.async_on_remove(async_dispatcher_connect(self.hass, SIGNAL_GUEST_UPDATED, self.async_write_ha_state))
+
     @property
     def is_on(self) -> bool:
         """Vrai si le mode invite est actif."""
         return self._store.is_guest_mode_active()
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Chambres d'amis et date de fin, lisibles par tous.
+
+        Le panneau affiche la pastille invite aux non-admins. Aucun planning
+        ni donnee de personne n'est expose (S20).
+        """
+        guest = self._store.get_guest()
+        return {
+            "guest_rooms": list(guest["guest_rooms"]),
+            "end_date": guest["end_date"],
+        }
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Active le mode invite."""
