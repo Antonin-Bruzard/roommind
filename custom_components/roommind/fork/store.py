@@ -38,6 +38,8 @@ FORK_DATA_KEY = "fork"
 
 SECTION_WAKE = "wake"
 SECTION_GUEST = "guest"
+#: Etat d'execution interne, jamais expose par les commandes de configuration.
+SECTION_RUNTIME = "runtime"
 SECTIONS = (SECTION_WAKE, SECTION_GUEST)
 
 #: Fenetre du matin par defaut (A9).
@@ -107,6 +109,13 @@ def _timestamp(value: Any) -> str:
     if parsed.tzinfo is None:
         raise vol.Invalid("timestamp must carry a timezone")
     return parsed.isoformat()
+
+
+def _strict_bool(value: Any) -> bool:
+    """Valide un booleen reel (ni entier, ni texte)."""
+    if not isinstance(value, bool):
+        raise vol.Invalid("expected a boolean")
+    return value
 
 
 def _strict_int(value: Any) -> int:
@@ -237,11 +246,19 @@ GUEST_SECTION_SCHEMA = vol.All(
 )
 
 
+RUNTIME_SCHEMA = vol.Schema(
+    {
+        vol.Required("guest_mode_active", default=False): _strict_bool,
+    }
+)
+
+
 def default_config() -> dict:
     """Configuration vide, avec les valeurs par defaut de la grille."""
     return {
         "wake": {"rooms": {}, "retained": {}},
         "guest": GUEST_SECTION_SCHEMA({}),
+        "runtime": RUNTIME_SCHEMA({}),
     }
 
 
@@ -303,6 +320,7 @@ def _load_sections(data: Any) -> dict:
     return {
         "wake": _load_section(SECTION_WAKE, WAKE_SECTION_SCHEMA, data.get(SECTION_WAKE)),
         "guest": _load_section(SECTION_GUEST, GUEST_SECTION_SCHEMA, data.get(SECTION_GUEST)),
+        "runtime": _load_section(SECTION_RUNTIME, RUNTIME_SCHEMA, data.get(SECTION_RUNTIME)),
     }
 
 
@@ -381,6 +399,21 @@ class ForkStore:
 
     def get_guest(self) -> dict:
         return copy.deepcopy(self._data["guest"])
+
+    def is_guest_mode_active(self) -> bool:
+        """Vrai si le mode invite a ete active par l'utilisateur (A14)."""
+        return cast(bool, self._data["runtime"]["guest_mode_active"])
+
+    async def async_set_guest_mode_active(self, active: bool) -> None:
+        """Active ou desactive le mode invite et persiste l'etat (A14).
+
+        Cet etat est separe de la configuration ``guest`` : l'eteindre ne
+        reecrit ni les chambres d'amis, ni leur planning, ni la date de fin.
+        """
+        if self._data["runtime"]["guest_mode_active"] == bool(active):
+            return
+        self._data["runtime"]["guest_mode_active"] = bool(active)
+        await self._async_save()
 
     def get_retained_wakeup(self, person_entity: str, day: date | str) -> str | None:
         """Reveil retenu pour une personne un jour donne (A10), ISO ou ``None``."""

@@ -209,6 +209,12 @@ async def async_adjust_schedule_blocks(
     if not _fork_is_configured(hass):
         return schedule_blocks
     try:
+        from .guest import is_guest_room
+
+        # Une chambre d'amis suit son planning invite sans ajustement par
+        # reveil, meme si un reveil y est configure (A14).
+        if is_guest_room(room):
+            return schedule_blocks
         from .wake import async_adjust_schedule_blocks as wake_adjust_schedule_blocks
 
         return await wake_adjust_schedule_blocks(hass, room, copy.deepcopy(schedule_blocks), now=now)
@@ -230,6 +236,12 @@ def resolve_schedule_block_state(
     if not _fork_is_configured(hass):
         return state_unavailable, state_on
     try:
+        from .guest import is_guest_room
+
+        # Le planning invite n'est pas ajuste par le reveil : garder l'on/off
+        # tel que lu sur l'entite planning (A14).
+        if is_guest_room(room):
+            return state_unavailable, state_on
         from .wake import resolve_schedule_block_state as wake_resolve_block_state
 
         return wake_resolve_block_state(hass, room, schedule_blocks, state_unavailable, state_on, now=now)

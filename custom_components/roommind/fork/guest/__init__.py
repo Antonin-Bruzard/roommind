@@ -1,24 +1,91 @@
 """Adaptateur mode invite du fork RoomMind.
 
-Ce module accueillera les copies en memoire de piece et de reglages et le
-switch de mode invite. Il ne fait rien tant que rien n'est configure (A8). Les
-stubs gardent des signatures stables pour ne pas faire confluer les taches
-paralleles sur les memes fichiers.
+Le mode invite est global (``switch.roommind_guest_mode``). Tant qu'il est
+actif, chaque piece listee dans ``guest_rooms`` suit son planning invite
+(``guest_schedules``) au lieu de son planning amont : la presence du foyer et
+les detecteurs « piece vide » sont ignores, et aucun ajustement par reveil ne
+s'applique. Une consigne manuelle (override) garde la priorite (A14).
 
-La fonction H2 ne doit jamais muter les objets recus en place : la facade leur
-passe une copie, et ces objets sont partages avec le reste du cycle amont.
+Les copies en memoire de piece et de reglages sont ajustees ici (H2) : la
+facade leur passe deja une copie, donc rien n'est ecrit dans le store amont.
+Une date de fin atteinte eteint le mode invite d'elle-meme ; l'etat est
+persiste a part de la configuration, qui reste intacte.
+
+Ce module ne fait rien tant que rien n'est configure (A8) et toute erreur
+retombe sur le comportement amont (S14).
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
-from datetime import datetime
-from typing import TYPE_CHECKING
+from datetime import date, datetime
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.components.switch import SwitchEntity
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import Unauthorized
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
+
+from ...const import DOMAIN
+from ..store import FORK_DATA_KEY, ForkStore
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
-    from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+    from ...coordinator import RoomMindCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+#: Marque une copie de piece ajustee par le mode invite, pour que H3/H4
+#: n'appliquent pas le reveil a cette piece (A14).
+GUEST_ROOM_MARKER = "_fork_guest_room"
+
+#: Nom et unique_id de l'interrupteur global (A7, H5).
+GUEST_MODE_NAME = "Guest Mode"
+GUEST_MODE_UNIQUE_ID = "roommindfork_guest_mode"
+GUEST_MODE_ENTITY_ID = "switch.roommind_guest_mode"
+
+
+def get_guest_store(hass: HomeAssistant) -> ForkStore | None:
+    """Store du fork s'il est demarre, sinon ``None``."""
+    store = hass.data.get(DOMAIN, {}).get(FORK_DATA_KEY)
+    return store if isinstance(store, ForkStore) else None
+
+
+def _local_date(now: datetime | None) -> date:
+    """Date locale HA, heure fournie ou ``dt_util.now`` (A16)."""
+    current = dt_util.now() if now is None else now
+    if current.tzinfo is not None:
+        current = dt_util.as_local(current)
+    return current.date()
+
+
+def _end_date_reached(end_date: str | None, now: datetime | None) -> bool:
+    """Vrai quand la date de fin est atteinte (jour inclus) (A14)."""
+    if not end_date:
+        return False
+    try:
+        parsed = date.fromisoformat(end_date)
+    except ValueError:  # pragma: no cover - le store valide deja la date
+        return False
+    return _local_date(now) >= parsed
+
+
+def is_guest_room(room: dict) -> bool:
+    """Vrai si la copie de piece a ete ajustee par le mode invite."""
+    return bool(room.get(GUEST_ROOM_MARKER))
+
+
+async def _async_end_mode_if_due(store: ForkStore, guest: dict, now: datetime | None) -> bool:
+    """Eteint le mode invite si sa date de fin est atteinte. Renvoie l'etat actif."""
+    active = store.is_guest_mode_active()
+    if active and _end_date_reached(guest.get("end_date"), now):
+        await store.async_set_guest_mode_active(False)
+        return False
+    return active
 
 
 async def async_start(hass: HomeAssistant, entry: ConfigEntry) -> Callable[[], None]:
@@ -37,8 +104,85 @@ async def async_adjust_room(
     *,
     now: datetime | None = None,
 ) -> tuple[dict, dict]:
-    """Ajuste des copies en memoire de la piece et des reglages (H2)."""
+    """Ajuste des copies en memoire de la piece et des reglages (H2).
+
+    Pour une chambre d'amis pendant le mode invite : planning invite a la place
+    du planning amont, presence du foyer et detection « piece vide » ignorees,
+    vacances neutralisees pour cette piece. Tout le reste est inchange et aucun
+    des objets recus n'est partage avec le store amont.
+    """
+    store = get_guest_store(hass)
+    if store is None:
+        return room, settings
+    guest = store.get_guest()
+    active = await _async_end_mode_if_due(store, guest, now)
+    if not active:
+        return room, settings
+
+    area_id = room.get("area_id")
+    if not area_id or area_id not in guest["guest_rooms"]:
+        return room, settings
+
+    schedule_entity = guest["guest_schedules"].get(area_id)
+    if not schedule_entity:
+        # Configuration incomplete : comportement amont plutot qu'une piece
+        # sans planning (S14).
+        return room, settings
+
+    room["schedules"] = [{"entity_id": schedule_entity}]
+    room["schedule_selector_entity"] = ""
+    room["ignore_presence"] = True
+    room["occupancy_eco_enabled"] = False
+    room[GUEST_ROOM_MARKER] = True
+    # Le mode vacances ne s'applique pas aux chambres d'amis (A14, critere 9).
+    settings["vacation_until"] = None
     return room, settings
+
+
+async def _async_require_admin(hass: HomeAssistant, context: Context | None) -> None:
+    """Refuse une ecriture de configuration d'un non-admin (S21, ADR-019)."""
+    user_id = context.user_id if context is not None else None
+    if not user_id:
+        return
+    user = await hass.auth.async_get_user(user_id)
+    if user is None or not user.is_admin:
+        raise Unauthorized(context=context)
+
+
+class RoomMindGuestModeSwitch(CoordinatorEntity, SwitchEntity):
+    """Interrupteur global du mode invite (A14, H5).
+
+    Meme niveau d'acces que l'interrupteur vacances : ecriture reservee aux
+    admins, etat visible par tous (S21, ADR-019). L'etat est restaure au
+    redemarrage par le store du fork.
+    """
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator: RoomMindCoordinator, store: ForkStore) -> None:
+        super().__init__(coordinator)
+        self._store = store
+        self._attr_unique_id = GUEST_MODE_UNIQUE_ID
+        self._attr_name = GUEST_MODE_NAME
+        self._attr_icon = "mdi:account-multiple-check"
+        self.entity_id = GUEST_MODE_ENTITY_ID
+
+    @property
+    def is_on(self) -> bool:
+        """Vrai si le mode invite est actif."""
+        return self._store.is_guest_mode_active()
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Active le mode invite."""
+        await _async_require_admin(self.coordinator.hass, self._context)
+        await self._store.async_set_guest_mode_active(True)
+        await self.coordinator.async_request_refresh()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Desactive le mode invite sans toucher a sa configuration."""
+        await _async_require_admin(self.coordinator.hass, self._context)
+        await self._store.async_set_guest_mode_active(False)
+        await self.coordinator.async_request_refresh()
 
 
 async def async_setup_entities(
@@ -46,5 +190,16 @@ async def async_setup_entities(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    """Ajoute les entites du mode invite (H5). No-op tant que non configure."""
+    """Ajoute l'interrupteur invite (H5).
+
+    Rien tant qu'aucune chambre d'amis n'est configuree : la liste d'entites
+    reste identique a l'amont (A8).
+    """
+    store = get_guest_store(hass)
+    if store is None or not store.get_guest()["guest_rooms"]:
+        return None
+    coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is None:
+        return None
+    async_add_entities([RoomMindGuestModeSwitch(coordinator, store)])
     return None
