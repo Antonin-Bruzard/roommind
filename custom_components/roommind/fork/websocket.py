@@ -23,6 +23,7 @@ from .store import (
     FORK_DATA_KEY,
     SECTION_GUEST,
     SECTION_WAKE,
+    SIGNAL_FORK_UPDATED,
     SIGNAL_GUEST_UPDATED,
     ForkStore,
     validate_section,
@@ -137,6 +138,9 @@ async def websocket_fork_config_set(
         # L'interrupteur invite expose les chambres et la date de fin : il doit
         # refleter la nouvelle configuration tout de suite.
         async_dispatcher_send(hass, SIGNAL_GUEST_UPDATED)
+    # Aligne les entites du fork (capteurs de reveil, interrupteur invite) sur
+    # la nouvelle configuration sans recharger l'integration.
+    async_dispatcher_send(hass, SIGNAL_FORK_UPDATED)
     connection.send_result(msg["id"], result)
 
 

@@ -20,16 +20,24 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from datetime import date, datetime
-from typing import TYPE_CHECKING, Any
+from functools import partial
+from typing import TYPE_CHECKING, Any, cast
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from ...const import DOMAIN
-from ..store import FORK_DATA_KEY, SIGNAL_GUEST_UPDATED, ForkStore
+from ..store import (
+    FORK_DATA_KEY,
+    PENDING_ENTITIES_KEY,
+    SIGNAL_FORK_UPDATED,
+    SIGNAL_GUEST_UPDATED,
+    ForkStore,
+)
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -92,13 +100,44 @@ async def _async_end_mode_if_due(store: ForkStore, guest: dict, now: datetime | 
     return active
 
 
+async def async_reconcile_entities(hass: HomeAssistant) -> None:
+    """Ajoute ou retire l'interrupteur invite selon la configuration.
+
+    Il existe des que le fork est configure (reveil ou chambres d'amis) : le
+    panneau affiche alors la pastille invite. Une configuration entierement
+    vide le retire du registre, sans recharger l'integration.
+    """
+    store = get_guest_store(hass)
+    if store is None:
+        return
+    registry = er.async_get(hass)
+    pending: set[str] = hass.data.setdefault(DOMAIN, {}).setdefault(PENDING_ENTITIES_KEY, set())
+    existing = registry.async_get_entity_id("switch", DOMAIN, GUEST_MODE_UNIQUE_ID)
+    if existing is not None:
+        pending.discard(GUEST_MODE_UNIQUE_ID)
+    if not store.is_configured():
+        if existing is not None:
+            registry.async_remove(existing)
+        pending.discard(GUEST_MODE_UNIQUE_ID)
+        return
+    add_entities = hass.data.get(DOMAIN, {}).get("fork_entity_callbacks", {}).get("switch")
+    if add_entities is None or existing is not None or GUEST_MODE_UNIQUE_ID in pending:
+        return
+    pending.add(GUEST_MODE_UNIQUE_ID)
+    coordinator = hass.data.get(DOMAIN, {}).get("coordinator")
+    add_entities([RoomMindGuestModeSwitch(coordinator, store)])
+
+
 async def async_start(hass: HomeAssistant, entry: ConfigEntry) -> Callable[[], None]:
-    """Demarre le sous-systeme invite (H1). No-op tant que non configure."""
+    """Demarre le sous-systeme invite (H1) et suit les changements de config.
 
-    def _unload() -> None:
-        return None
-
-    return _unload
+    L'interrupteur vient de H5 ; le signal de configuration l'ajoute ou le
+    retire ensuite sans rechargement.
+    """
+    return cast(
+        "Callable[[], None]",
+        async_dispatcher_connect(hass, SIGNAL_FORK_UPDATED, partial(async_reconcile_entities, hass)),
+    )
 
 
 async def async_adjust_room(
@@ -208,11 +247,12 @@ async def async_setup_entities(
 ) -> None:
     """Ajoute l'interrupteur invite (H5).
 
-    Rien tant qu'aucune chambre d'amis n'est configuree : la liste d'entites
-    reste identique a l'amont (A8).
+    Rien tant que le fork n'est pas configure : la liste d'entites reste
+    identique a l'amont (A8). L'interrupteur apparait des la premiere fonction
+    du fork configuree (reveil inclus), meme sans chambre d'amis.
     """
     store = get_guest_store(hass)
-    if store is None or not store.get_guest()["guest_rooms"]:
+    if store is None or not store.is_configured():
         return None
     coordinator = hass.data.get(DOMAIN, {}).get(entry.entry_id)
     if coordinator is None:

@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ..const import DOMAIN
 from .logic.sensor_validation import (
     DEFAULT_MAX_AGE_SECONDS,
     DEFAULT_MAX_HUMIDITY,
@@ -38,6 +39,9 @@ _LOGGER = logging.getLogger(__name__)
 
 #: Adaptateurs par plateforme pour H5 (A15).
 _ENTITY_ADAPTERS = {"sensor": "wake", "switch": "guest"}
+
+#: Cle de ``hass.data[DOMAIN]`` ou sont gardes les callbacks ``async_add_entities``.
+ENTITY_CALLBACKS_KEY = "fork_entity_callbacks"
 
 __all__ = [
     "DEFAULT_MAX_AGE_SECONDS",
@@ -140,7 +144,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> Callable
             domain_data[FORK_DATA_KEY] = store
     except Exception:  # noqa: BLE001 - a broken fork file must not break RoomMind
         _log_fork_failure("Fork configuration unavailable; RoomMind runs with upstream behaviour")
+        from .store import PENDING_ENTITIES_KEY
+
         domain_data.pop(FORK_DATA_KEY, None)
+        domain_data.pop(ENTITY_CALLBACKS_KEY, None)
+        domain_data.pop(PENDING_ENTITIES_KEY, None)
 
     if not domain_data.get("fork_ws_registered"):
         try:
@@ -165,7 +173,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> Callable
                 unload()
             except Exception:  # noqa: BLE001 - unload is best effort
                 _LOGGER.debug("Fork subsystem unload failed", exc_info=True)
+        from .store import PENDING_ENTITIES_KEY
+
         domain_data.pop(FORK_DATA_KEY, None)
+        domain_data.pop(ENTITY_CALLBACKS_KEY, None)
+        domain_data.pop(PENDING_ENTITIES_KEY, None)
 
     return _unload
 
@@ -262,7 +274,12 @@ async def async_setup_entities(
     l'amont (A8). Chaque plateforme a son adaptateur dedie.
     """
     adapter_name = _ENTITY_ADAPTERS.get(platform)
-    if adapter_name is None or not _fork_is_configured(hass):
+    if adapter_name is None:
+        return None
+    # Le callback est garde des le demarrage pour qu'une configuration ajoutee
+    # plus tard (config/set) puisse creer ses entites sans rechargement (H5).
+    hass.data.setdefault(DOMAIN, {}).setdefault(ENTITY_CALLBACKS_KEY, {})[platform] = async_add_entities
+    if not _fork_is_configured(hass):
         return None
     try:
         if adapter_name == "wake":

@@ -132,15 +132,16 @@ async def test_set_guest_section_refreshes_the_switch_attributes(ws_hass, connec
     with patch("custom_components.roommind.fork.websocket.async_dispatcher_send") as send:
         await _set(ws_hass, connection, _msg_set("guest", _guest_config()))
 
-    send.assert_called_once_with(ws_hass, fork_ws.SIGNAL_GUEST_UPDATED)
+    send.assert_any_call(ws_hass, fork_ws.SIGNAL_GUEST_UPDATED)
+    send.assert_any_call(ws_hass, fork_ws.SIGNAL_FORK_UPDATED)
 
 
 @pytest.mark.asyncio
-async def test_set_wake_section_does_not_signal_guest(ws_hass, connection):
+async def test_set_wake_section_signals_entities_but_not_guest_attributes(ws_hass, connection):
     with patch("custom_components.roommind.fork.websocket.async_dispatcher_send") as send:
         await _set(ws_hass, connection, _msg_set("wake", _wake_config()))
 
-    send.assert_not_called()
+    send.assert_called_once_with(ws_hass, fork_ws.SIGNAL_FORK_UPDATED)
 
 
 @pytest.mark.asyncio

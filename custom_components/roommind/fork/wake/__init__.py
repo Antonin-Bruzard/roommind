@@ -13,9 +13,12 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from datetime import datetime
+from functools import partial
 from typing import TYPE_CHECKING, Any, cast
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.util import dt as dt_util
 
 from ...const import DOMAIN
@@ -29,6 +32,7 @@ from ..logic.wake import (
     wake_matches_blocks,
     wake_window_minutes,
 )
+from ..store import PENDING_ENTITIES_KEY, SIGNAL_FORK_UPDATED
 from ..websocket import get_fork_store
 
 if TYPE_CHECKING:
@@ -113,13 +117,78 @@ async def _compute_room_wake(
     return select_room_wake(person_wakes)
 
 
+def _wake_persons(store: ForkStore) -> list[str]:
+    """Personnes distinctes des pieces de reveil configurees."""
+    persons: list[str] = []
+    seen: set[str] = set()
+    for room in store.get_config().get("wake", {}).get("rooms", {}).values():
+        for person in room.get("persons", []):
+            person_entity = person.get("person_entity")
+            if person_entity and person_entity not in seen:
+                seen.add(person_entity)
+                persons.append(person_entity)
+    return persons
+
+
+#: Prefixe des unique_id des capteurs de reveil (A7, A10).
+WAKE_UNIQUE_ID_PREFIX = "roommindfork_wake_"
+
+
+def _wake_unique_id(person_entity: str) -> str:
+    return f"{WAKE_UNIQUE_ID_PREFIX}{person_entity.split('.', 1)[1]}"
+
+
+async def async_reconcile_entities(hass: HomeAssistant) -> None:
+    """Aligne les capteurs de reveil sur la configuration (config/set).
+
+    L'existence et le retrait se font par ``unique_id`` : une entite renommee
+    par l'utilisateur est conservee. Ajoute les personnes nouvelles via le
+    callback H5 garde par la facade et retire du registre les capteurs des
+    personnes disparues, sans recharger l'integration.
+    """
+    store = get_fork_store(hass)
+    if store is None:
+        return
+    desired = {_wake_unique_id(person): person for person in _wake_persons(store)}
+    registry = er.async_get(hass)
+    pending: set[str] = hass.data.setdefault(DOMAIN, {}).setdefault(PENDING_ENTITIES_KEY, set())
+    for unique_id in list(pending):
+        if registry.async_get_entity_id("sensor", DOMAIN, unique_id) is not None:
+            pending.discard(unique_id)
+    for entry in list(registry.entities.values()):
+        if (
+            entry.domain == "sensor"
+            and entry.platform == DOMAIN
+            and (entry.unique_id or "").startswith(WAKE_UNIQUE_ID_PREFIX)
+            and entry.unique_id not in desired
+        ):
+            registry.async_remove(entry.entity_id)
+            pending.discard(entry.unique_id or "")
+    add_entities = hass.data.get(DOMAIN, {}).get("fork_entity_callbacks", {}).get("sensor")
+    if add_entities is None:
+        return
+    missing = [
+        person
+        for unique_id, person in desired.items()
+        if unique_id not in pending and registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
+    ]
+    if not missing:
+        return
+    pending.update(_wake_unique_id(person) for person in missing)
+    coordinator = hass.data.get(DOMAIN, {}).get("coordinator")
+    add_entities([RoomMindWakeSensor(hass, coordinator, person) for person in missing])
+
+
 async def async_start(hass: HomeAssistant, entry: ConfigEntry) -> Callable[[], None]:
-    """Demarre le sous-systeme reveil (H1). No-op : les entites viennent de H5."""
+    """Demarre le sous-systeme reveil (H1) et suit les changements de config.
 
-    def _unload() -> None:
-        return None
-
-    return _unload
+    Les entites viennent de H5 ; le signal de configuration les ajoute ou les
+    retire ensuite sans rechargement.
+    """
+    return cast(
+        "Callable[[], None]",
+        async_dispatcher_connect(hass, SIGNAL_FORK_UPDATED, partial(async_reconcile_entities, hass)),
+    )
 
 
 async def async_adjust_schedule_blocks(
@@ -229,14 +298,7 @@ async def async_setup_entities(
     store = get_fork_store(hass)
     if store is None:
         return
-    persons: list[str] = []
-    seen: set[str] = set()
-    for room in store.get_config().get("wake", {}).get("rooms", {}).values():
-        for person in room.get("persons", []):
-            person_entity = person.get("person_entity")
-            if person_entity and person_entity not in seen:
-                seen.add(person_entity)
-                persons.append(person_entity)
+    persons = _wake_persons(store)
     if not persons:
         return
     coordinator = hass.data.get(DOMAIN, {}).get(getattr(entry, "entry_id", ""))
