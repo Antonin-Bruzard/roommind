@@ -68,5 +68,8 @@
   "fork.guest.warn.schedule_missing": "Schedule not found — choose another.",
   "fork.wake.off_title": "Turn off wake-up?",
   "fork.wake.off_body": "This deletes the wake-up settings of this room (people, sources, window and minimum duration).",
-  "fork.wake.off_confirm": "Delete settings"
+  "fork.wake.off_confirm": "Delete settings",
+  "fork.wake.pending": "Saved, active in a few seconds.",
+  "fork.wake.preview.active_hint": "The morning comfort slot starts at {time}.",
+  "fork.guest.pending": "Saved, active in a few seconds."
 }

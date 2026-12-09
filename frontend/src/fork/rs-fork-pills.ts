@@ -1,5 +1,5 @@
 import { LitElement, html, css, nothing } from "lit";
-import { customElement, property, state } from "lit/decorators.js";
+import { property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../types";
 import { tokens } from "../styles/tokens";
 import { CONFIG_CHANGED, isAdmin, loadForkConfig, type ForkConfig } from "./config";
@@ -11,7 +11,6 @@ import { earliestWake, guestModeOn, guestSwitchAttributes } from "./wake-state";
  * and the room is a guest room) and the retained wake-up (admins only, time but never a
  * name). A non-admin never triggers a fork command and never sees a person or a wake-up.
  */
-@customElement("rs-fork-pills")
 export class RsForkPills extends LitElement {
   @property({ attribute: false }) public hass!: HomeAssistant;
   @property({ type: String, attribute: "area-id" }) public areaId = "";
@@ -135,3 +134,6 @@ export class RsForkPills extends LitElement {
     return html`<div class="pills">${guest}${wake}</div>`;
   }
 }
+
+// The panel and the dashboard card bundles each carry this element: the first one loaded wins.
+if (!customElements.get("rs-fork-pills")) customElements.define("rs-fork-pills", RsForkPills);

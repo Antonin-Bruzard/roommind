@@ -49,3 +49,12 @@ export function guestSwitchAttributes(hass: HomeAssistant): {
   const end = typeof attrs.end_date === "string" ? attrs.end_date : null;
   return { rooms, endDate: end };
 }
+
+/** Entities worth offering as a wake-up source: timestamps, or sensors with `next_alarms`. */
+export function isWakeSource(entity: {
+  entity_id?: string;
+  attributes?: Record<string, unknown>;
+}): boolean {
+  const attrs = entity.attributes ?? {};
+  return attrs.device_class === "timestamp" || attrs.next_alarms !== undefined;
+}

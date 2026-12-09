@@ -359,6 +359,28 @@ describe("wake card", () => {
     ).toBe(true);
   });
 
+  test("saved room whose sensors do not exist yet: neutral message, no misleading banner", async () => {
+    const states = baseStates();
+    delete (states as Record<string, unknown>)[wakeSensorId("person.personne_a")];
+    delete (states as Record<string, unknown>)[wakeSensorId("person.personne_b")];
+    const { hass } = makeHass({ admin: true, config: CONFIG, states });
+    const el = await mount<RsForkWakeCard>("rs-fork-wake-card", { hass, roomId: "piece_exemple" });
+    expect(text(el)).toContain("Saved, active in a few seconds.");
+    expect(text(el)).not.toContain("No wake-up");
+  });
+
+  test("active banner shows the second line; source picker only offers timestamps and next_alarms", async () => {
+    const { hass } = makeHass({ admin: true, config: CONFIG, states: baseStates() });
+    const el = await mount<RsForkWakeCard>("rs-fork-wake-card", { hass, roomId: "piece_exemple" });
+    expect(text(el)).toContain("The morning comfort slot starts at");
+    const picker = el.shadowRoot!.querySelector("section.person ha-entity-picker") as unknown as {
+      entityFilter: (e: unknown) => boolean;
+    };
+    expect(picker.entityFilter({ attributes: { device_class: "timestamp" } })).toBe(true);
+    expect(picker.entityFilter({ attributes: { next_alarms: [] } })).toBe(true);
+    expect(picker.entityFilter({ attributes: { device_class: "temperature" } })).toBe(false);
+  });
+
   test("the duration stepper stays within 15 to 240", async () => {
     const { hass } = makeHass({ admin: true, config: CONFIG, states: baseStates() });
     const el = await mount<RsForkWakeCard>("rs-fork-wake-card", { hass, roomId: "piece_exemple" });

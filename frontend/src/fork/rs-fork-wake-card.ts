@@ -1,5 +1,5 @@
 import { LitElement, html, nothing } from "lit";
-import { customElement, property, state } from "lit/decorators.js";
+import { property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../types";
 import { tokens } from "../styles/tokens";
 import "../components/shared/rs-list-row";
@@ -22,7 +22,7 @@ import {
   MIN_COMFORT_MIN,
   validateWakeRoom,
 } from "./wake-validate";
-import { earliestWake, personName, timestampState } from "./wake-state";
+import { earliestWake, personName, timestampState, wakeSensorId, isWakeSource } from "./wake-state";
 
 const SAVE_DELAY_MS = 600;
 
@@ -33,7 +33,6 @@ type SourceProblem = "unavailable" | "missing" | null;
  * person, morning window and minimum comfort time. Saves by itself once the room is valid
  * and never writes while a field is wrong.
  */
-@customElement("rs-fork-wake-card")
 export class RsForkWakeCard extends LitElement {
   @property({ attribute: false }) public hass!: HomeAssistant;
   @property({ type: String, attribute: "room-id" }) public roomId = "";
@@ -229,7 +228,16 @@ export class RsForkWakeCard extends LitElement {
           <b
             >${this._t("fork.wake.preview.active", { time, name: personName(this.hass, wake.person) })}</b
           >
+          <span>${this._t("fork.wake.preview.active_hint", { time })}</span>
         </div>
+      </div>`;
+    }
+    // Saved, but the server has not created the wake-up sensors yet.
+    const saved = Boolean(this._config?.wake.rooms[this.roomId]);
+    if (saved && persons.some((p) => !this.hass.states?.[wakeSensorId(p.person_entity)])) {
+      return html`<div class="banner neutral" role="status">
+        <ha-icon icon="mdi:timer-sand" aria-hidden="true"></ha-icon>
+        <div><b>${this._t("fork.wake.pending")}</b></div>
       </div>`;
     }
     const broken = persons.find(
@@ -421,6 +429,7 @@ export class RsForkWakeCard extends LitElement {
           .hass=${this.hass}
           .value=${source}
           .includeDomains=${["sensor"]}
+          .entityFilter=${isWakeSource}
           .excludeEntities=${person.sources.filter((_, i) => i !== s)}
           .label=${this._t("fork.wake.source_label")}
           .placeholder=${this._t("fork.wake.source_pick")}
@@ -458,3 +467,7 @@ export class RsForkWakeCard extends LitElement {
     </div>`;
   }
 }
+
+// The panel and the dashboard card bundles each carry this element: the first one loaded wins.
+if (!customElements.get("rs-fork-wake-card"))
+  customElements.define("rs-fork-wake-card", RsForkWakeCard);
