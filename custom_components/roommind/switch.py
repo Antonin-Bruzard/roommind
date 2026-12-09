@@ -61,6 +61,11 @@ async def async_setup_entry(
 
     async_add_entities(entities)
 
+    # fork-hook: H5 - fork switches, none until configured (A4, A7, A8)
+    from .fork import async_setup_entities  # noqa: PLC0415
+
+    await async_setup_entities(hass, entry, async_add_entities, "switch")
+
 
 class RoomMindCoverAutoSwitch(CoordinatorEntity, SwitchEntity):
     """Switch to toggle automatic cover control per room."""

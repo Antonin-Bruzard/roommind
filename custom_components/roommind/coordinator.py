@@ -1133,6 +1133,11 @@ class RoomMindCoordinator(DataUpdateCoordinator):
 
     async def _async_process_room(self, room: dict, settings: dict, outdoor_forecast: list[dict]) -> dict:
         """Process a single room: read sensor, evaluate schedule, apply control."""
+        # fork-hook: H2 - adjust in-memory copies for the fork (A4, A8)
+        from .fork import async_adjust_room  # noqa: PLC0415
+
+        room, settings = await async_adjust_room(self.hass, room, settings)
+
         room = self._without_pending_override_seed(room)
         room = self._end_override_when_everyone_left(room, settings)
         area_id = room.get("area_id", "unknown")
@@ -1235,6 +1240,11 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             if schedule_entity_id
             else None
         )
+
+        # fork-hook: H3 - adjust schedule blocks (wake) (A4, A8)
+        from .fork import async_adjust_schedule_blocks  # noqa: PLC0415
+
+        schedule_blocks = await async_adjust_schedule_blocks(self.hass, room, schedule_blocks)
 
         # Scan the whole week for unusable block temps so the panel can flag a
         # typo in a block that is not running right now (#395). Only the active
@@ -3076,6 +3086,12 @@ class RoomMindCoordinator(DataUpdateCoordinator):
 
         state = self.hass.states.get(schedule_entity_id)
         state_unavailable = state is None or state.state in ("unavailable", "unknown")
+        state_on = state is not None and state.state == SCHEDULE_STATE_ON
+
+        # fork-hook: H4 - on/off from adjusted blocks, not the schedule entity (A4, A8)
+        from .fork import resolve_schedule_block_state  # noqa: PLC0415
+
+        state_unavailable, state_on = resolve_schedule_block_state(room, schedule_blocks, state_unavailable, state_on)
 
         if state_unavailable:
             # #308 follow-up: when the schedule entity briefly flickers to
@@ -3090,7 +3106,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 return TargetTemps(heat=eco_heat, cool=eco_cool)
             # Block is active right now: fall through to block resolution below.
 
-        if state_unavailable or state.state == SCHEDULE_STATE_ON:
+        if state_unavailable or state_on:
             if schedule_blocks is not None:
                 # Read all temperature fields from block data.
                 # HA does not expose custom data keys (heat_temperature, cool_temperature)

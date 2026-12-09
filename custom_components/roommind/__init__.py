@@ -53,6 +53,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         await store.async_load()
         hass.data[DOMAIN]["store"] = store
 
+    # fork-hook: H1 - start the fork subsystem before the first refresh
+    from .fork import async_setup_entry as async_setup_fork  # noqa: PLC0415
+
+    entry.async_on_unload(await async_setup_fork(hass, entry))
+
     clear_valve_cache()  # after an unload, which stopped valve control
     coordinator = RoomMindCoordinator(hass, entry)
     # Before the first refresh: its commands are what later setpoint changes are judged against (#259)

@@ -1,0 +1,326 @@
+"""Persistance du fork RoomMind (store HA ``roommind_fork``).
+
+Store versionne separe du store amont (A1). Il porte la configuration du
+reveil par piece, le mode invite et les reveils retenus (A9, A10, A14).
+
+Toute la configuration est validee par des schemas ``voluptuous`` stricts :
+cles inattendues, mauvais domaines d'entite et valeurs hors bornes sont
+refuses. Les valeurs par defaut viennent de la grille (fenetre 04:00-11:00,
+duree minimale 60 min).
+"""
+
+from __future__ import annotations
+
+import copy
+import logging
+import re
+from collections.abc import Callable
+from datetime import date, datetime
+from typing import Any, cast
+
+import voluptuous as vol
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+
+from ..const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+STORAGE_KEY = f"{DOMAIN}_fork"
+STORAGE_VERSION = 1
+
+SECTION_WAKE = "wake"
+SECTION_GUEST = "guest"
+SECTIONS = (SECTION_WAKE, SECTION_GUEST)
+
+#: Fenetre du matin par defaut (A9).
+DEFAULT_WINDOW_START = "04:00:00"
+DEFAULT_WINDOW_END = "11:00:00"
+#: Duree minimale de confort apres le reveil, en minutes (A9).
+DEFAULT_MIN_COMFORT_MINUTES = 60
+
+MIN_COMFORT_MINUTES = 1
+MAX_COMFORT_MINUTES = 24 * 60
+MAX_PERSONS_PER_ROOM = 20
+MAX_SOURCES_PER_PERSON = 10
+MAX_WAKE_ROOMS = 100
+MAX_GUEST_ROOMS = 100
+MAX_RETAINED_DAYS = 7
+
+_TIME_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\Z")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\Z")
+_AREA_ID_RE = re.compile(r"^[a-z0-9_]+\Z")
+
+
+def _entity_id(domain: str) -> Callable[[Any], str]:
+    """Valide un ``entity_id`` du domaine attendu (S2)."""
+    pattern = re.compile(rf"^{re.escape(domain)}\.[a-z0-9_]+\Z")
+
+    def _validate(value: Any) -> str:
+        if not isinstance(value, str) or not pattern.match(value):
+            raise vol.Invalid(f"expected a {domain} entity id")
+        return value
+
+    return _validate
+
+
+def _area_id(value: Any) -> str:
+    """Valide un ``area_id`` Home Assistant."""
+    if not isinstance(value, str) or not _AREA_ID_RE.match(value):
+        raise vol.Invalid("invalid area id")
+    return value
+
+
+def _time_of_day(value: Any) -> str:
+    """Valide une heure locale ``HH:MM`` ou ``HH:MM:SS``."""
+    if not isinstance(value, str) or not _TIME_RE.match(value):
+        raise vol.Invalid("invalid time of day")
+    return value
+
+
+def _date_string(value: Any) -> str:
+    """Valide une date ISO ``YYYY-MM-DD``."""
+    if not isinstance(value, str) or not _DATE_RE.match(value):
+        raise vol.Invalid("invalid date")
+    try:
+        date.fromisoformat(value)
+    except ValueError as err:
+        raise vol.Invalid("invalid date") from err
+    return value
+
+
+def _timestamp(value: Any) -> str:
+    """Valide un horodatage ISO avec fuseau et le normalise."""
+    if not isinstance(value, str):
+        raise vol.Invalid("invalid timestamp")
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError as err:
+        raise vol.Invalid("invalid timestamp") from err
+    if parsed.tzinfo is None:
+        raise vol.Invalid("timestamp must carry a timezone")
+    return parsed.isoformat()
+
+
+def _minutes(clock: str) -> int:
+    """Minutes depuis minuit pour ``HH:MM`` ou ``HH:MM:SS``."""
+    parts = clock.split(":")
+    return int(parts[0]) * 60 + int(parts[1])
+
+
+PERSON_ENTITY = _entity_id("person")
+SENSOR_ENTITY = _entity_id("sensor")
+SCHEDULE_ENTITY = _entity_id("schedule")
+
+PERSON_SCHEMA = vol.Schema(
+    {
+        vol.Required("person_entity"): PERSON_ENTITY,
+        vol.Required("sources", default=list): vol.All([SENSOR_ENTITY], vol.Length(min=0, max=MAX_SOURCES_PER_PERSON)),
+    }
+)
+
+
+def _unique_persons(persons: list[dict]) -> list[dict]:
+    seen: set[str] = set()
+    for person in persons:
+        entity = person["person_entity"]
+        if entity in seen:
+            raise vol.Invalid("duplicate person in room")
+        seen.add(entity)
+    return persons
+
+
+def _validate_window(data: dict) -> dict:
+    if _minutes(data["window_start"]) >= _minutes(data["window_end"]):
+        raise vol.Invalid("window start must be before window end")
+    return data
+
+
+WAKE_ROOM_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required("persons", default=list): vol.All(
+                [PERSON_SCHEMA], vol.Length(min=0, max=MAX_PERSONS_PER_ROOM), _unique_persons
+            ),
+            vol.Required("window_start", default=DEFAULT_WINDOW_START): _time_of_day,
+            vol.Required("window_end", default=DEFAULT_WINDOW_END): _time_of_day,
+            vol.Required("min_comfort_minutes", default=DEFAULT_MIN_COMFORT_MINUTES): vol.All(
+                vol.Coerce(int), vol.Range(min=MIN_COMFORT_MINUTES, max=MAX_COMFORT_MINUTES)
+            ),
+        }
+    ),
+    _validate_window,
+)
+
+
+def _validate_retained(value: Any) -> dict[str, dict[str, str]]:
+    if not isinstance(value, dict):
+        raise vol.Invalid("retained must be a mapping")
+    if len(value) > MAX_WAKE_ROOMS:
+        raise vol.Invalid("too many retained persons")
+    retained: dict[str, dict[str, str]] = {}
+    for person_entity, days in value.items():
+        PERSON_ENTITY(person_entity)
+        if not isinstance(days, dict):
+            raise vol.Invalid("retained days must be a mapping")
+        if len(days) > MAX_RETAINED_DAYS:
+            raise vol.Invalid("too many retained days")
+        retained[person_entity] = {}
+        for day, wake_time in days.items():
+            _date_string(day)
+            retained[person_entity][day] = _timestamp(wake_time)
+    return retained
+
+
+WAKE_SECTION_SCHEMA = vol.Schema(
+    {
+        vol.Required("rooms", default=dict): vol.All({_area_id: WAKE_ROOM_SCHEMA}, vol.Length(max=MAX_WAKE_ROOMS)),
+        vol.Required("retained", default=dict): _validate_retained,
+    }
+)
+
+#: Section ``wake`` ecrite par l'utilisateur : les reveils retenus sont internes.
+WAKE_SET_SCHEMA = vol.Schema(
+    {
+        vol.Required("rooms", default=dict): vol.All({_area_id: WAKE_ROOM_SCHEMA}, vol.Length(max=MAX_WAKE_ROOMS)),
+    }
+)
+
+
+def _validate_guest(data: dict) -> dict:
+    rooms = data["guest_rooms"]
+    schedules = data["guest_schedules"]
+    if len(set(rooms)) != len(rooms):
+        raise vol.Invalid("duplicate guest room")
+    if not set(schedules).issubset(set(rooms)):
+        raise vol.Invalid("guest schedule for a room that is not a guest room")
+    return data
+
+
+GUEST_SECTION_SCHEMA = vol.All(
+    vol.Schema(
+        {
+            vol.Required("guest_rooms", default=list): vol.All([_area_id], vol.Length(min=0, max=MAX_GUEST_ROOMS)),
+            vol.Required("guest_schedules", default=dict): vol.All(
+                {_area_id: SCHEDULE_ENTITY}, vol.Length(max=MAX_GUEST_ROOMS)
+            ),
+            vol.Optional("end_date", default=None): vol.Any(None, _date_string),
+        }
+    ),
+    _validate_guest,
+)
+
+
+def default_config() -> dict:
+    """Configuration vide, avec les valeurs par defaut de la grille."""
+    return {
+        "version": STORAGE_VERSION,
+        "wake": {"rooms": {}, "retained": {}},
+        "guest": GUEST_SECTION_SCHEMA({}),
+    }
+
+
+def validate_config(data: Any) -> dict:
+    """Valide et normalise la configuration complete du store."""
+    if not isinstance(data, dict):
+        raise vol.Invalid("fork configuration must be a mapping")
+    wake = WAKE_SECTION_SCHEMA(data.get("wake", {}))
+    guest = GUEST_SECTION_SCHEMA(data.get("guest", {}))
+    return {"version": STORAGE_VERSION, "wake": wake, "guest": guest}
+
+
+def validate_section(section: str, config: Any) -> dict:
+    """Valide une section ecrite par l'utilisateur (sans les reveils retenus)."""
+    if section == SECTION_WAKE:
+        return cast(dict, WAKE_SET_SCHEMA(config))
+    if section == SECTION_GUEST:
+        return cast(dict, GUEST_SECTION_SCHEMA(config))
+    raise vol.Invalid("unknown section")
+
+
+#: Migrations de version. Une entree par version source ; vide tant que le
+#: schema reste en version 1.
+_MIGRATIONS: dict[int, Callable[[dict], dict]] = {}
+
+
+def migrate(data: dict) -> dict:
+    """Applique les migrations de version successives jusqu'a la version courante."""
+    version = int(data.get("version", 1))
+    while version < STORAGE_VERSION:
+        migrator = _MIGRATIONS.get(version)
+        if migrator is None:
+            break
+        data = migrator(data)
+        version += 1
+        data["version"] = version
+    return data
+
+
+class ForkStore:
+    """Store HA du fork, separe du store amont."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store: Store[dict] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._data: dict = default_config()
+
+    async def async_load(self) -> None:
+        """Charge la configuration, ou repart des defauts si elle est illisible."""
+        stored = await self._store.async_load()
+        if not stored:
+            self._data = default_config()
+            return
+        try:
+            self._data = validate_config(migrate(stored))
+        except (vol.Invalid, TypeError, ValueError):
+            # Neutral warning: never echo personal data (S9, S11).
+            _LOGGER.warning("Stored fork configuration is invalid; falling back to defaults")
+            self._data = default_config()
+
+    async def _async_save(self) -> None:
+        await self._store.async_save(self._data)
+
+    def is_configured(self) -> bool:
+        """Vrai des qu'une piece de reveil ou une chambre d'amis est configuree."""
+        return bool(self._data["wake"]["rooms"] or self._data["guest"]["guest_rooms"])
+
+    def get_config(self) -> dict:
+        """Configuration exposee aux admins (sans les reveils retenus)."""
+        return {
+            "wake": {"rooms": copy.deepcopy(self._data["wake"]["rooms"])},
+            "guest": copy.deepcopy(self._data["guest"]),
+        }
+
+    def get_wake_room(self, area_id: str) -> dict | None:
+        room = self._data["wake"]["rooms"].get(area_id)
+        return copy.deepcopy(room) if room is not None else None
+
+    def get_guest(self) -> dict:
+        return copy.deepcopy(self._data["guest"])
+
+    def get_retained_wakeup(self, person_entity: str, day: date | str) -> str | None:
+        """Reveil retenu pour une personne un jour donne (A10), ISO ou ``None``."""
+        key = day.isoformat() if isinstance(day, date) else day
+        return cast("str | None", self._data["wake"]["retained"].get(person_entity, {}).get(key))
+
+    async def async_remember_wakeup(self, person_entity: str, day: date, wake_time: datetime) -> None:
+        """Memorise le reveil retenu du jour pour une personne (A10)."""
+        PERSON_ENTITY(person_entity)
+        if wake_time.tzinfo is None:
+            raise vol.Invalid("timestamp must carry a timezone")
+        days = self._data["wake"]["retained"].setdefault(person_entity, {})
+        days[day.isoformat()] = wake_time.isoformat()
+        for old_day in sorted(days)[:-MAX_RETAINED_DAYS]:
+            del days[old_day]
+        await self._async_save()
+
+    async def async_set_section(self, section: str, config: Any) -> dict:
+        """Remplace une section apres validation stricte et persiste."""
+        normalized = validate_section(section, config)
+        if section == SECTION_WAKE:
+            self._data["wake"]["rooms"] = normalized["rooms"]
+        elif section == SECTION_GUEST:
+            self._data["guest"] = normalized
+        else:  # pragma: no cover - validate_section already raises
+            raise vol.Invalid("unknown section")
+        await self._async_save()
+        return self.get_config()
