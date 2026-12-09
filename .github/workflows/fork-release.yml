@@ -2,9 +2,11 @@ name: Fork release
 
 # Manual fork release. Tag: v<upstream-version>-antonin.<n>. The suffixed
 # version is written into manifest.json and const.VERSION for the build only;
-# git keeps the upstream version. The archive is built and attached while the
-# release is a draft, then the release is published (immutable afterwards).
-# See SECURITY.md S22 and ARCHITECTURE.md A19.
+# git keeps the upstream version. The build runs with read-only permissions,
+# in its own job. The publish job alone gets contents: write and runs no
+# repository code: it only downloads the built artifact and drives gh.
+# The archive is attached to a draft release, then the release is published
+# (immutable afterwards). See SECURITY.md S16/S22 and ARCHITECTURE.md A19.
 
 on:
   workflow_dispatch:
@@ -22,11 +24,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
-    name: Build and publish release
+  build:
+    name: Build archive
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -55,6 +60,18 @@ jobs:
           version="${base}-antonin.${INPUT_N}"
           echo "tag=v${version}" >> "$GITHUB_OUTPUT"
           echo "version=${version}" >> "$GITHUB_OUTPUT"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Frontend tests
+        working-directory: frontend
+        run: npm test
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
 
       - name: Stamp version
         env:
@@ -89,25 +106,48 @@ jobs:
               handle.write(text)
           PY
 
-      - name: Install frontend dependencies
-        working-directory: frontend
-        run: npm ci
-
-      - name: Build frontend
-        working-directory: frontend
-        run: npm run build
-
       - name: Create archive
         run: |
           set -euo pipefail
           cd custom_components/roommind
           zip -r ../../roommind.zip . -x "__pycache__/*"
 
+      - name: Verify archive contents
+        run: |
+          set -euo pipefail
+          for bundle in frontend/roommind-panel.js frontend/roommind-card.js; do
+            if ! unzip -l roommind.zip | grep -Fq "$bundle"; then
+              echo "missing from archive: ${bundle}" >&2
+              exit 1
+            fi
+          done
+
+      - name: Upload archive
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: roommind-zip
+          path: roommind.zip
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download archive
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: roommind-zip
+          path: .
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
-          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ needs.build.outputs.tag }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
           set -euo pipefail
           gh release create "$TAG" \
@@ -120,7 +160,7 @@ jobs:
       - name: Attach archive
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
           gh release upload "$TAG" roommind.zip --repo "$GITHUB_REPOSITORY"
@@ -128,7 +168,7 @@ jobs:
       - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.version.outputs.tag }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
           gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
