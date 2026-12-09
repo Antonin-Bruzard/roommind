@@ -13,6 +13,7 @@ from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from ..const import DOMAIN
 from .logic.sensor_validation import (
     DEFAULT_MAX_AGE_SECONDS,
     DEFAULT_MAX_HUMIDITY,
@@ -38,6 +39,9 @@ _LOGGER = logging.getLogger(__name__)
 
 #: Adaptateurs par plateforme pour H5 (A15).
 _ENTITY_ADAPTERS = {"sensor": "wake", "switch": "guest"}
+
+#: Cle de ``hass.data[DOMAIN]`` ou sont gardes les callbacks ``async_add_entities``.
+ENTITY_CALLBACKS_KEY = "fork_entity_callbacks"
 
 __all__ = [
     "DEFAULT_MAX_AGE_SECONDS",
@@ -262,7 +266,12 @@ async def async_setup_entities(
     l'amont (A8). Chaque plateforme a son adaptateur dedie.
     """
     adapter_name = _ENTITY_ADAPTERS.get(platform)
-    if adapter_name is None or not _fork_is_configured(hass):
+    if adapter_name is None:
+        return None
+    # Le callback est garde des le demarrage pour qu'une configuration ajoutee
+    # plus tard (config/set) puisse creer ses entites sans rechargement (H5).
+    hass.data.setdefault(DOMAIN, {}).setdefault(ENTITY_CALLBACKS_KEY, {})[platform] = async_add_entities
+    if not _fork_is_configured(hass):
         return None
     try:
         if adapter_name == "wake":

@@ -39,6 +39,10 @@ FORK_DATA_KEY = "fork"
 #: Signal emis quand la section ``guest`` change, pour rafraichir les entites.
 SIGNAL_GUEST_UPDATED = f"{DOMAIN}_fork_guest_updated"
 
+#: Signal emis apres toute ecriture de configuration du fork, pour aligner les
+#: entites (ajout/retrait) sans recharger l'integration.
+SIGNAL_FORK_UPDATED = f"{DOMAIN}_fork_updated"
+
 SECTION_WAKE = "wake"
 SECTION_GUEST = "guest"
 #: Etat d'execution interne, jamais expose par les commandes de configuration.
