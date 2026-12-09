@@ -175,8 +175,12 @@ async def test_diagnostics_with_coordinator_and_model(hass, mock_config_entry):
     assert "model" in result["rooms"]["room_a"]
     assert result["outdoor"]["temp"] == 5.0
     assert result["outdoor"]["forecast_available"] is False
-    assert result["presence"]["enabled"] is True
-    assert result["presence"]["person_states"]["person.alice"] == "home"
+    # Personal data stays out of the export (S20)
+    assert "presence" not in result
+    assert "presence_persons" not in result["settings"]
+    assert "presence_enabled" not in result["settings"]
+    assert "presence_away" not in result["rooms"]["room_a"]["live"]
+    assert "person.alice" not in str(result)
     # control_mode was never saved: the export shows the effective default
     assert result["settings"]["control_mode"] == "mpc"
 
@@ -243,20 +247,61 @@ async def test_diagnostics_history_store_exception(hass, mock_config_entry):
 
 
 @pytest.mark.asyncio
-async def test_diagnostics_presence_person_unavailable(hass, mock_config_entry):
-    """Person entity not found shows 'unavailable'."""
+async def test_diagnostics_never_exports_personal_data(hass, mock_config_entry):
+    """Presence, vacation and notify settings are dropped from the export (S20)."""
     store = MagicMock()
     store.get_settings.return_value = {
         "presence_enabled": True,
         "presence_persons": ["person.ghost"],
+        "vacation_until": 1_900_000_000.0,
+        "vacation_temp": 12.0,
+        "mold_notification_targets": [{"entity_id": "notify.phone", "person_entity": "person.ghost"}],
+        "mold_prevention_notify_targets": [{"entity_id": "notify.phone"}],
     }
-    store.get_rooms.return_value = {}
+    store.get_rooms.return_value = {
+        "room_a": {
+            "presence_persons": ["person.ghost"],
+            "occupancy_sensors": ["binary_sensor.motion"],
+            "override_home_seen": True,
+        }
+    }
+    history = MagicMock()
+    history.read_detail = MagicMock(
+        return_value=[
+            {
+                "timestamp": "1",
+                "room_temp": "20",
+                "target_reason": "vacation",
+                "occupancy": "True",
+                "model_occupancy": "True",
+            }
+        ]
+    )
+    coordinator = _make_coordinator(
+        rooms={"room_a": {"target_reason": "away", "q_occupancy": 0.5, "override_suppressed": True}},
+        history_store=history,
+    )
 
     hass.states.get = MagicMock(return_value=None)
-    hass.data[DOMAIN] = {"store": store}
+    hass.data[DOMAIN] = {"store": store, "coordinator": coordinator}
 
     result = await async_get_config_entry_diagnostics(hass, mock_config_entry)
-    assert result["presence"]["person_states"]["person.ghost"] == "unavailable"
+    flat = str(result)
+    assert "person." not in flat
+    assert "notify." not in flat
+    assert "vacation" not in flat
+    for key in ("presence_enabled", "presence_persons", "vacation_until", "vacation_temp"):
+        assert key not in result["settings"]
+        assert key not in result["rooms"]["room_a"]["config"]
+    assert "occupancy_sensors" not in result["rooms"]["room_a"]["config"]
+    assert "override_home_seen" not in result["rooms"]["room_a"]["config"]
+    live = result["rooms"]["room_a"]["live"]
+    for key in ("presence_away", "q_occupancy", "override_suppressed", "target_reason"):
+        assert key not in live
+    for row in result["history_48h"]["room_a"]:
+        assert "target_reason" not in row
+        assert "occupancy" not in row
+        assert "model_occupancy" not in row
 
 
 @pytest.mark.asyncio

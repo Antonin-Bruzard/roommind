@@ -42,7 +42,7 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | H8 | `frontend/src/roommind-panel.ts` | Importer et afficher la section du fork. |
 | H9 | `SECURITY.md` | Grille du fork placée **avant** le texte amont, conservé intact. |
 | H10 | `websocket_api.py` | Appliquer les niveaux d'accès de S21. |
-| H11 | Fichiers amont concernés par S17 à S19 | Durcissement minimal, testé, sans changement de comportement pour des entrées valides. |
+| H11 | Fichiers amont concernés par S17 à S21 | Durcissement minimal, testé, sans changement de comportement pour des entrées valides. S20 pour `diagnostics.py` (ADR-018), S21 pour `switch.py` (ADR-019). |
 
 - **A5** : aucun fichier amont n'est reformaté, renommé ou déplacé. `manifest.json` et `const.VERSION` gardent la version amont dans git (voir A19).
 
@@ -135,5 +135,7 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | ADR-015 | 2026-12-09 | Base du fork = release v2.1.0 (`a56683c`), pas le `main` amont (A18). | Partir d'un code publié. |
 | ADR-016 | 2026-12-09 | Configuration et données sensibles réservées aux admins ; pilotage des pièces existantes ouvert à tous les utilisateurs HA (S21). | Tout le foyer règle son confort sans pouvoir reconfigurer. |
 | ADR-017 | 2026-12-09 | Couplage EP désactivé par défaut jusqu'à sa publication par l'amont EP (A25). | Le fork EP n'est pas installé. |
+| ADR-018 | 2026-12-09 | H11 couvre aussi S20 pour `diagnostics.py` : l'export amont est durci sur place. | Les diagnostics HA sont un export public au même titre que S13. |
+| ADR-019 | 2026-12-09 | H11 couvre aussi S21 pour `switch.py` : vacances, contrôle global et automatisme des volets refusent un utilisateur non admin ; le switch d'activation d'une pièce reste ouvert. | Ces trois switches écrivent des réglages réservés aux admins (S21). |
 
 - **A22** : le code respecte les décisions ci-dessus ; un changement de décision passe par un nouvel ADR.

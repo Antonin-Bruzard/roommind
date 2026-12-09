@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -679,16 +680,24 @@ class RoomMindRoomClimate(_RoomPerWrite, CoordinatorEntity, ClimateEntity):
             return {"override_until": override_hold_until(self.coordinator.hass, self._room())}
         duration: timedelta | None = data.get(ATTR_DURATION)
         if duration is not None:
-            if duration.total_seconds() <= 0:
+            # fork-hook: H11 (S19) - a single server-side bound for every caller
+            seconds = duration.total_seconds()
+            if not math.isfinite(seconds) or seconds <= 0:
                 raise ServiceValidationError("duration must be longer than zero")
-            return {"override_until": time.time() + duration.total_seconds()}
+            if seconds > 24 * 3600:
+                raise ServiceValidationError("duration must not exceed 24 hours")
+            return {"override_until": time.time() + seconds}
         until: datetime | None = data.get(ATTR_UNTIL)
         if until is not None:
             if until.tzinfo is None:
                 until = until.replace(tzinfo=dt_util.get_default_time_zone())
+            now = time.time()
             ts = until.timestamp()
-            if ts <= time.time():
+            if ts <= now:
                 raise ServiceValidationError("until must lie in the future")
+            # fork-hook: H11 (S19) - an explicit end is still an override duration
+            if ts > now + 24 * 3600:
+                raise ServiceValidationError("until must lie within 24 hours")
             return {"override_until": ts}
         return None
 

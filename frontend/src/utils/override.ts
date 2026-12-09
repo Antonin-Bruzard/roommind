@@ -8,8 +8,8 @@ import { localize } from "./localize";
 
 export const OVERRIDE_DURATIONS_H = [1, 2, 4];
 
-/** `duration` for an override without end (the backend stores no `override_until`). */
-export const OVERRIDE_PERMANENT_H = 0;
+/** Durations the panel offers; the longest is one day (S19). */
+export const OVERRIDE_PANEL_HOURS = [1, 2, 4, 24];
 
 /** Fallback duration of a dashboard quick override in a room without schedule (h). */
 export const QUICK_OVERRIDE_FALLBACK_H = 6;
