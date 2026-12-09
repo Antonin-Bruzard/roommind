@@ -118,12 +118,15 @@ def select_person_wake(
 ) -> datetime | None:
     """Reveil du jour d'une personne.
 
-    Un reveil deja retenu fait foi (A10) : il survit au passage de la source a
-    l'alarme suivante et au redemarrage. Sinon, le plus tot des candidats du
-    jour local, dans la fenetre et pas encore passe, gagne. Les candidats d'un
-    autre jour (alarme de demain) sont ignores.
+    Tant que le reveil retenu est encore futur, les sources font foi a chaque
+    cycle : une source plus tardive, une alarme modifiee ou une source qui
+    apparait remplacent le retenu avant la sonnerie (A9). Une fois l'heure
+    passee (``retained <= now``), ou sans aucun candidat valide, le retenu est
+    conserve : c'est ce qui le fait survivre au passage de la source a l'alarme
+    suivante et au redemarrage (A10). Les candidats d'un autre jour (alarme de
+    demain) sont ignores.
     """
-    if retained is not None:
+    if retained is not None and retained <= now:
         return retained
     best: datetime | None = None
     for candidate in candidates:
@@ -138,7 +141,9 @@ def select_person_wake(
             continue
         if best is None or candidate < best:
             best = candidate
-    return best
+    if best is not None:
+        return best
+    return retained
 
 
 def select_room_wake(person_wakes: Iterable[datetime | None]) -> datetime | None:
@@ -254,6 +259,21 @@ def apply_wake_to_schedule(
     if index is None or not isinstance(day_blocks, list):
         return schedule_blocks
     adjusted_day = adjust_morning_block(day_blocks, index, wake, min_comfort_minutes=min_comfort_minutes)
+    if index > 0:
+        previous = adjusted_day[index - 1]
+        if isinstance(previous, Mapping):
+            wake_seconds = wake.hour * 3600 + wake.minute * 60 + wake.second
+            previous_start = _block_seconds(previous.get("from"))
+            previous_end = _block_seconds(previous.get("to"))
+            if (
+                previous_start is not None
+                and previous_start < wake_seconds
+                and previous_end is not None
+                and previous_end > wake_seconds
+            ):
+                truncated = dict(previous)
+                truncated["to"] = _format_seconds(wake_seconds)
+                adjusted_day[index - 1] = truncated
     result = dict(schedule_blocks)
     result[day] = adjusted_day
     return result

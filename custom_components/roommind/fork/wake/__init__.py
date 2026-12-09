@@ -83,26 +83,24 @@ async def _compute_room_wake(
 ) -> datetime | None:
     """Reveil du jour de la piece.
 
-    Un reveil deja retenu fait foi pour sa personne. Sinon, seules les
-    personnes presentes comptent ; le reveil retenu du jour est memorise des
-    qu'il est pris en compte (A10).
+    Seules les personnes presentes comptent (A9). Tant que le reveil retenu
+    est futur, les sources sont relues et remplacent le retenu si besoin ; il
+    n'est reecrit que s'il change. Une fois l'heure passee, le retenu fait foi
+    et survit au passage de la source a l'alarme suivante (A10).
     """
     window_start, window_end = wake_window_minutes(config)
     person_wakes: list[datetime | None] = []
     for person in config.get("persons", []):
         person_entity = person["person_entity"]
-        retained = _retained_wakeup(store, person_entity, now)
-        if retained is not None:
-            person_wakes.append(retained)
-            continue
         if not _person_present(hass, person_entity):
             continue
+        retained = _retained_wakeup(store, person_entity, now)
         candidates: list[datetime] = []
         for source in person.get("sources", []):
             candidates.extend(_source_candidates(hass, source))
         selected = select_person_wake(
             candidates,
-            retained=None,
+            retained=retained,
             now=now,
             window_start_minutes=window_start,
             window_end_minutes=window_end,
@@ -110,7 +108,7 @@ async def _compute_room_wake(
         if selected is None:
             continue
         person_wakes.append(selected)
-        if remember:
+        if remember and selected != retained:
             await store.async_remember_wakeup(person_entity, now.date(), selected)
     return select_room_wake(person_wakes)
 
@@ -200,19 +198,16 @@ def _room_wake_without_remembering(
     person_wakes: list[datetime | None] = []
     for person in config.get("persons", []):
         person_entity = person["person_entity"]
-        retained = _retained_wakeup(store, person_entity, now)
-        if retained is not None:
-            person_wakes.append(retained)
-            continue
         if not _person_present(hass, person_entity):
             continue
+        retained = _retained_wakeup(store, person_entity, now)
         candidates: list[datetime] = []
         for source in person.get("sources", []):
             candidates.extend(_source_candidates(hass, source))
         person_wakes.append(
             select_person_wake(
                 candidates,
-                retained=None,
+                retained=retained,
                 now=now,
                 window_start_minutes=window_start,
                 window_end_minutes=window_end,
