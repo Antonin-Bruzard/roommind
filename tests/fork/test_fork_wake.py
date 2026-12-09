@@ -439,6 +439,14 @@ async def test_criterion5_entity_unknown_without_store(hass):
 
 
 @pytest.mark.asyncio
+async def test_criterion5_setup_without_store_does_nothing(hass):
+    hass.data[DOMAIN] = {}
+    add_entities = MagicMock()
+    await wake_adapter.async_setup_entities(hass, MagicMock(entry_id="test_entry_id"), add_entities)
+    add_entities.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_criterion5_only_created_when_configured(hass, fork_store):
     _attach(hass, fork_store)
     add_entities = MagicMock()
@@ -637,6 +645,30 @@ async def test_h4_does_not_override_when_wake_was_not_applied(hass, fork_store):
     unadjusted = _blocks(now)  # le reveil n'a pas ete applique a ces blocs
 
     assert wake_adapter.resolve_schedule_block_state(hass, {"area_id": AREA}, unadjusted, True, False, now=now) == (
+        True,
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_h4_wake_outside_the_received_blocks_is_not_applied(hass, fork_store):
+    now = datetime(2026, 6, 1, 3, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, [_person_source(PERSON_A, [SOURCE_A])]))
+    _set_states(hass, {PERSON_A: ("home", None), SOURCE_A: ("2026-06-01T07:10:00+00:00", None)})
+
+    assert wake_adapter.resolve_schedule_block_state(hass, {"area_id": AREA}, _blocks(now), True, False, now=now) == (
+        True,
+        False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_h4_absent_person_leaves_the_state_unchanged(hass, fork_store):
+    now = datetime(2026, 6, 1, 3, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, [_person_source(PERSON_A, [SOURCE_A])]))
+    _set_states(hass, {PERSON_A: ("not_home", None), SOURCE_A: ("2026-06-01T07:10:00+00:00", None)})
+
+    assert wake_adapter.resolve_schedule_block_state(hass, {"area_id": AREA}, _blocks(now), True, False, now=now) == (
         True,
         False,
     )
