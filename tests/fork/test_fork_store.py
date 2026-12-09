@@ -92,7 +92,8 @@ def test_wake_rejects_duplicate_person():
         {"window_start": "bad"},
         {"window_end": "24:00"},
         {"min_comfort_minutes": 0},
-        {"min_comfort_minutes": 24 * 60 + 1},
+        {"min_comfort_minutes": 14},
+        {"min_comfort_minutes": 241},
         {"min_comfort_minutes": True},
         {"min_comfort_minutes": "60"},
         {"min_comfort_minutes": 60.9},
@@ -186,6 +187,45 @@ async def test_load_valid_data(fork_store):
     await fork_store.async_load()
     assert fork_store.is_configured() is True
     assert fork_store.get_wake_room("piece_exemple")["persons"][0]["person_entity"] == "person.alice"
+
+
+@pytest.mark.asyncio
+async def test_load_clamps_out_of_range_min_comfort(fork_store):
+    fork_store._store.async_load = AsyncMock(
+        return_value={
+            "wake": {
+                "rooms": {
+                    "piece_exemple": _wake(min_comfort_minutes=5),
+                    "piece_invites": _wake(min_comfort_minutes=1000),
+                    "piece_autre": _wake(min_comfort_minutes=90),
+                    "piece_texte": _wake(min_comfort_minutes="x"),
+                    "piece_vide": "x",
+                },
+                "retained": {},
+            },
+        }
+    )
+    await fork_store.async_load()
+    # an invalid value keeps the section on defaults; the in-range ones are only clamped
+    assert fork_store.is_configured() is False
+    fork_store._store.async_load = AsyncMock(
+        return_value={
+            "wake": {
+                "rooms": {
+                    "piece_exemple": _wake(min_comfort_minutes=5),
+                    "piece_invites": _wake(min_comfort_minutes=1000),
+                    "piece_autre": _wake(min_comfort_minutes=90),
+                },
+                "retained": {},
+            },
+        }
+    )
+    await fork_store.async_load()
+    rooms = fork_store.get_config()["wake"]["rooms"]
+    assert rooms["piece_exemple"]["min_comfort_minutes"] == 15
+    assert rooms["piece_invites"]["min_comfort_minutes"] == 240
+    assert rooms["piece_autre"]["min_comfort_minutes"] == 90
+    assert rooms["piece_exemple"]["persons"][0]["person_entity"] == "person.alice"
 
 
 @pytest.mark.asyncio

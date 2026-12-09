@@ -6,6 +6,12 @@ import { resetForkConfigCache, type ForkConfig } from "./config";
 import "./index";
 import { RsForkPills } from "./rs-fork-pills";
 import { RsForkWakeCard } from "./rs-fork-wake-card";
+import forkEn from "./locales/en.json";
+import forkFr from "./locales/fr.json";
+import forkDe from "./locales/de.json";
+import forkEs from "./locales/es.json";
+import forkIt from "./locales/it.json";
+import forkPl from "./locales/pl.json";
 import { RsForkGuestSettings } from "./rs-fork-guest-settings";
 import { validateGuest, todayIso, toPayload } from "./guest-validate";
 import { validateWakeRoom } from "./wake-validate";
@@ -332,6 +338,37 @@ describe("wake card", () => {
     expect(text(el)).toContain("could not be saved");
   });
 
+  test("a refused delete keeps the card on and shows the error", async () => {
+    const { hass, callWS } = makeHass({ admin: true, config: CONFIG, states: baseStates() });
+    const el = await mount<RsForkWakeCard>("rs-fork-wake-card", { hass, roomId: "piece_exemple" });
+    callWS.mockImplementation(async (msg: { type: string }) => {
+      if (msg.type === "roommind/fork/config/set") throw { code: "invalid_format" };
+      return structuredClone(CONFIG);
+    });
+    el.shadowRoot!.querySelector("rs-list-row")!.dispatchEvent(
+      new CustomEvent("toggle-changed", { detail: false }),
+    );
+    await el.updateComplete;
+    el.shadowRoot!.querySelector("rs-confirm-dialog")!.dispatchEvent(new CustomEvent("confirm"));
+    await vi.advanceTimersByTimeAsync(10);
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector(".body")).not.toBeNull();
+    expect(text(el)).toContain("could not be saved");
+    expect(
+      (el.shadowRoot!.querySelector("rs-list-row") as unknown as { checked: boolean }).checked,
+    ).toBe(true);
+  });
+
+  test("the duration stepper stays within 15 to 240", async () => {
+    const { hass } = makeHass({ admin: true, config: CONFIG, states: baseStates() });
+    const el = await mount<RsForkWakeCard>("rs-fork-wake-card", { hass, roomId: "piece_exemple" });
+    const stepper = el.shadowRoot!.querySelector("rs-stepper") as unknown as {
+      min: number;
+      max: number;
+    };
+    expect([stepper.min, stepper.max]).toEqual([15, 240]);
+  });
+
   test("unavailable and missing sensors warn", async () => {
     const states = baseStates();
     states["sensor.telephone_a"] = state("unavailable");
@@ -507,9 +544,22 @@ describe("pure helpers", () => {
   });
 
   test("every locale has every fork key (English until translated)", () => {
+    const keys = Object.keys(forkEn);
+    expect(keys.length).toBeGreaterThan(60);
+    for (const [lang, catalogue] of Object.entries({
+      fr: forkFr,
+      de: forkDe,
+      es: forkEs,
+      it: forkIt,
+      pl: forkPl,
+    })) {
+      expect(Object.keys(catalogue).sort(), lang).toEqual([...keys].sort());
+    }
     for (const lang of ["en", "fr", "de", "es", "it", "pl"]) {
-      for (const key of ["fork.wake.title", "fork.hero.guest", "fork.guest.err.end_past"]) {
-        expect(localize(key as TranslationKey, lang)).not.toBe(key);
+      for (const key of keys) {
+        const out = localize(key as TranslationKey, lang);
+        expect(out, `${lang} ${key}`).not.toBe(key);
+        expect(out.trim(), `${lang} ${key}`).not.toBe("");
       }
     }
     expect(ft("fork.wake.title", "fr")).toBe("Réveil");

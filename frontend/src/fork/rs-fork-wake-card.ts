@@ -15,7 +15,13 @@ import {
 } from "./config";
 import { clock, formatWakeTime, ft, type ForkKey } from "./i18n";
 import { forkFormStyles } from "./styles";
-import { MAX_PERSONS, MAX_SOURCES, MIN_COMFORT_MAX, validateWakeRoom } from "./wake-validate";
+import {
+  MAX_PERSONS,
+  MAX_SOURCES,
+  MIN_COMFORT_MAX,
+  MIN_COMFORT_MIN,
+  validateWakeRoom,
+} from "./wake-validate";
 import { earliestWake, personName, timestampState } from "./wake-state";
 
 const SAVE_DELAY_MS = 600;
@@ -127,17 +133,22 @@ export class RsForkWakeCard extends LitElement {
   }
 
   private async _applyToggle(enabled: boolean): Promise<void> {
-    this._enabled = enabled;
     if (this._timer) clearTimeout(this._timer);
     this._timer = undefined;
-    if (!this._config) return;
-    if (!this._enabled) {
-      const others = { ...this._config.wake.rooms };
-      delete others[this.roomId];
-      await this._write(others);
-    } else {
-      await this._flush();
+    if (!this._config) {
+      this._enabled = enabled;
+      return;
     }
+    if (enabled) {
+      this._enabled = true;
+      await this._flush();
+      return;
+    }
+    // Turning off deletes the saved room: stay on (with the error visible) until the server agrees.
+    const others = { ...this._config.wake.rooms };
+    delete others[this.roomId];
+    await this._write(others);
+    if (!this._saveFailed) this._enabled = false;
   }
 
   private _addPerson(entity: string): void {
@@ -282,7 +293,7 @@ export class RsForkWakeCard extends LitElement {
           .label=${this._t("fork.wake.min_comfort")}
           .language=${this._l}
           .value=${this._room.min_comfort_minutes}
-          .min=${1}
+          .min=${MIN_COMFORT_MIN}
           .max=${MIN_COMFORT_MAX}
           .step=${5}
           .display=${this._t("fork.wake.minutes", { value: this._room.min_comfort_minutes })}
