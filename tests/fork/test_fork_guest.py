@@ -31,7 +31,7 @@ from custom_components.roommind.fork.guest import (
     is_guest_room,
 )
 from custom_components.roommind.fork.store import FORK_DATA_KEY, SECTION_GUEST, ForkStore
-from tests.coordinator.conftest import _create_coordinator
+from tests.coordinator.conftest import SAMPLE_ROOM, _create_coordinator, _make_store_mock, make_mock_states_get
 
 NOW = datetime(2026, 6, 21, 8, 0, tzinfo=UTC)
 GUEST_AREA = "piece_invites"
@@ -246,6 +246,123 @@ def test_critere_11_manual_override_wins_over_guest_schedule(hass, mock_config_e
     assert targets.heat == 23.0
     assert targets.cool == 25.0
     assert reason == "override"
+
+
+# ---------------------------------------------------------------------------
+# Criteres 8 et 9 de bout en bout : un cycle complet du coordinateur
+# ---------------------------------------------------------------------------
+
+
+def _cycle_room(area_id: str, *, occupancy: bool = False) -> dict:
+    room = dict(SAMPLE_ROOM)
+    room.update(
+        {
+            "area_id": area_id,
+            "devices": [],
+            "thermostats": [],
+            "acs": [],
+            "schedules": [{"entity_id": f"schedule.{area_id}"}],
+            "schedule_selector_entity": "",
+            "occupancy_sensors": [f"binary_sensor.{area_id}_motion"] if occupancy else [],
+            "occupancy_eco_enabled": occupancy,
+        }
+    )
+    return room
+
+
+def _cycle_settings(now: datetime) -> dict:
+    return {
+        "presence_enabled": True,
+        "presence_persons": ["person.personne_a"],
+        "presence_away_action": "off",
+        "vacation_temp": 15.0,
+        "vacation_until": (now + timedelta(days=3)).timestamp(),
+    }
+
+
+def _schedule_blocks() -> dict:
+    days = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+    guest = {day: [{"from": "00:00:00", "to": "23:59:59", "data": {"heat_temperature": 21.0}}] for day in days}
+    other = {day: [{"from": "00:00:00", "to": "23:59:59", "data": {"temperature": 19.0}}] for day in days}
+    return {GUEST_SCHEDULE: guest, f"schedule.{OTHER_AREA}": other}
+
+
+def _cycle_states_get(now: datetime):
+    base = make_mock_states_get(person_states={"person.personne_a": "not_home"})
+    schedule = SimpleNamespace(state="on", attributes={}, last_changed=now)
+    occupancy = SimpleNamespace(state="off", last_changed=now - timedelta(hours=2))
+
+    def _get(entity_id: str):
+        if entity_id.startswith("schedule."):
+            return schedule
+        if entity_id.endswith("_motion"):
+            return occupancy
+        return base(entity_id)
+
+    return _get
+
+
+async def _run_guest_cycle(hass, mock_config_entry, guest_store, rooms, now):
+    hass.data = {DOMAIN: {"store": _make_store_mock(rooms, settings=_cycle_settings(now))}}
+    hass.data[DOMAIN][FORK_DATA_KEY] = guest_store
+    hass.states.get = MagicMock(side_effect=_cycle_states_get(now))
+    blocks = _schedule_blocks()
+
+    async def _service_call(domain, service, data=None, **kwargs):
+        if domain == "schedule" and service == "get_schedule":
+            return {(data or {}).get("entity_id", ""): blocks.get((data or {}).get("entity_id", ""), {})}
+        return None
+
+    hass.services.async_call = AsyncMock(side_effect=_service_call)
+    coordinator = _create_coordinator(hass, mock_config_entry)
+    data = await coordinator._async_update_data()
+    return data["rooms"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.freeze_time("2026-06-21 08:00:00", tz_offset=0)
+async def test_critere_8_coordinator_cycle_uses_the_guest_schedule(hass, mock_config_entry, guest_store):
+    """Foyer absent, piece vide et vacances : la piece suit quand meme le planning invite."""
+    await guest_store.async_set_guest_mode_active(True)
+    now = datetime(2026, 6, 21, 8, 0, tzinfo=UTC)
+
+    rooms = await _run_guest_cycle(
+        hass,
+        mock_config_entry,
+        guest_store,
+        {GUEST_AREA: _cycle_room(GUEST_AREA, occupancy=True)},
+        now,
+    )
+
+    live = rooms[GUEST_AREA]
+    assert live["heat_target"] == 21.0
+    assert live["presence_away"] is False
+    assert live["occupancy_vacant"] is False
+    assert live["target_reason"] != "vacation"
+
+
+@pytest.mark.asyncio
+@pytest.mark.freeze_time("2026-06-21 08:00:00", tz_offset=0)
+async def test_critere_9_coordinator_cycle_guest_wins_over_vacation(hass, mock_config_entry, guest_store):
+    """Vacances actives : la chambre d'amis suit son planning, les autres restent en vacances."""
+    await guest_store.async_set_guest_mode_active(True)
+    now = datetime(2026, 6, 21, 8, 0, tzinfo=UTC)
+
+    rooms = await _run_guest_cycle(
+        hass,
+        mock_config_entry,
+        guest_store,
+        {
+            GUEST_AREA: _cycle_room(GUEST_AREA),
+            OTHER_AREA: _cycle_room(OTHER_AREA),
+        },
+        now,
+    )
+
+    assert rooms[GUEST_AREA]["heat_target"] == 21.0
+    assert rooms[GUEST_AREA]["target_reason"] != "vacation"
+    assert rooms[OTHER_AREA]["heat_target"] == 15.0
+    assert rooms[OTHER_AREA]["target_reason"] == "vacation"
 
 
 # ---------------------------------------------------------------------------

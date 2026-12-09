@@ -23,8 +23,7 @@ from datetime import date, datetime
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.switch import SwitchEntity
-from homeassistant.core import Context, HomeAssistant
-from homeassistant.exceptions import Unauthorized
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
@@ -143,16 +142,6 @@ async def async_adjust_room(
     return room, settings
 
 
-async def _async_require_admin(hass: HomeAssistant, context: Context | None) -> None:
-    """Refuse une ecriture de configuration d'un non-admin (S21, ADR-019)."""
-    user_id = context.user_id if context is not None else None
-    if not user_id:
-        return
-    user = await hass.auth.async_get_user(user_id)
-    if user is None or not user.is_admin:
-        raise Unauthorized(context=context)
-
-
 class RoomMindGuestModeSwitch(CoordinatorEntity, SwitchEntity):
     """Interrupteur global du mode invite (A14, H5).
 
@@ -178,13 +167,17 @@ class RoomMindGuestModeSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Active le mode invite."""
-        await _async_require_admin(self.coordinator.hass, self._context)
+        from ...switch import _async_require_admin_for_user  # noqa: PLC0415 - reuse the upstream check
+
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         await self._store.async_set_guest_mode_active(True)
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Desactive le mode invite sans toucher a sa configuration."""
-        await _async_require_admin(self.coordinator.hass, self._context)
+        from ...switch import _async_require_admin_for_user  # noqa: PLC0415 - reuse the upstream check
+
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         await self._store.async_set_guest_mode_active(False)
         await self.coordinator.async_request_refresh()
 
