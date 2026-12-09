@@ -9,6 +9,7 @@ export type SettingsCategoryId =
   | "general"
   | "vacation"
   | "presence"
+  | "guest" // fork-hook: H12
   | "control"
   | "sensors"
   | "price"
@@ -65,6 +66,13 @@ export const SETTINGS_GROUPS: SettingsGroup[] = [
         icon: "mdi:home-account",
         title: "presence.title",
         intro: "settings.intro.presence",
+      },
+      // fork-hook: H12 (titles come from fork/i18n, merged into the catalogues)
+      {
+        id: "guest",
+        icon: "mdi:bed",
+        title: "fork.guest.title" as TranslationKey,
+        intro: "fork.guest.intro" as TranslationKey,
       },
     ],
   },

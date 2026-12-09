@@ -400,6 +400,8 @@ export class RsRoomHero extends LitElement {
               ${localize(this.config ? "hero.waiting" : "hero.not_configured", this._lang)}
             </div>`
       }
+      <!-- fork-hook: H12 -->
+      <rs-fork-pills .hass=${this.hass} area-id=${this.area.area_id}></rs-fork-pills>
       <slot name="control"></slot>
     </ha-card>`;
   }
