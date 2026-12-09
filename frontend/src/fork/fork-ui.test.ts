@@ -408,6 +408,30 @@ describe("wake card", () => {
     expect(pills.shadowRoot!.querySelector(".pill.wake")).toBeNull();
   });
 
+  test.each([["unknown"], ["unavailable"]])(
+    "a person whose state is %s counts as present",
+    async (value) => {
+      const states = baseStates();
+      states["person.personne_a"] = state(value, { friendly_name: "Personne A" });
+      const { hass } = makeHass({ admin: true, config: CONFIG, states });
+      const card = await mount<RsForkWakeCard>("rs-fork-wake-card", {
+        hass,
+        roomId: "piece_exemple",
+      });
+      expect(text(card)).toContain("Next wake-up used");
+      const pills = await mount<RsForkPills>("rs-fork-pills", { hass, areaId: "piece_exemple" });
+      expect(pills.shadowRoot!.querySelector(".pill.wake")).not.toBeNull();
+    },
+  );
+
+  test("a person entity that does not exist counts as present", async () => {
+    const states = baseStates();
+    delete (states as Record<string, unknown>)["person.personne_a"];
+    const { hass } = makeHass({ admin: true, config: CONFIG, states });
+    const pills = await mount<RsForkPills>("rs-fork-pills", { hass, areaId: "piece_exemple" });
+    expect(pills.shadowRoot!.querySelector(".pill.wake")).not.toBeNull();
+  });
+
   test("source errors: 'at least one' only when none is set; an empty second source says so", async () => {
     const withSecondEmpty = structuredClone(CONFIG);
     withSecondEmpty.wake.rooms.piece_exemple.persons[0].sources = ["sensor.telephone_a", ""];
