@@ -107,12 +107,93 @@ async def test_valid_reading_returns_to_normal_regulation(hass, mock_config_entr
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ("16.0", ("heating", 21.0, 29, 100, [["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 29, "hvac_mode": "heat"}]])),
-        ("18.0", ("heating", 21.0, 29, 100, [["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 29, "hvac_mode": "heat"}]])),
-        ("20.0", ("heating", 21.0, 29, 100, [["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 29, "hvac_mode": "heat"}]])),
-        ("22.0", ("idle", 21.0, None, 0, [["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 5.0}], ["climate", "set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "off"}]])),
-        ("24.0", ("idle", 21.0, None, 0, [["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 5.0}], ["climate", "set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "off"}]])),
-        ("26.0", ("idle", 21.0, None, 0, [["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 5.0}], ["climate", "set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "off"}]])),
+        (
+            "16.0",
+            (
+                "heating",
+                21.0,
+                29,
+                100,
+                [
+                    [
+                        "climate",
+                        "set_temperature",
+                        {"entity_id": "climate.living_room", "temperature": 29, "hvac_mode": "heat"},
+                    ]
+                ],
+            ),
+        ),
+        (
+            "18.0",
+            (
+                "heating",
+                21.0,
+                29,
+                100,
+                [
+                    [
+                        "climate",
+                        "set_temperature",
+                        {"entity_id": "climate.living_room", "temperature": 29, "hvac_mode": "heat"},
+                    ]
+                ],
+            ),
+        ),
+        (
+            "20.0",
+            (
+                "heating",
+                21.0,
+                29,
+                100,
+                [
+                    [
+                        "climate",
+                        "set_temperature",
+                        {"entity_id": "climate.living_room", "temperature": 29, "hvac_mode": "heat"},
+                    ]
+                ],
+            ),
+        ),
+        (
+            "22.0",
+            (
+                "idle",
+                21.0,
+                None,
+                0,
+                [
+                    ["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 5.0}],
+                    ["climate", "set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "off"}],
+                ],
+            ),
+        ),
+        (
+            "24.0",
+            (
+                "idle",
+                21.0,
+                None,
+                0,
+                [
+                    ["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 5.0}],
+                    ["climate", "set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "off"}],
+                ],
+            ),
+        ),
+        (
+            "26.0",
+            (
+                "idle",
+                21.0,
+                None,
+                0,
+                [
+                    ["climate", "set_temperature", {"entity_id": "climate.living_room", "temperature": 5.0}],
+                    ["climate", "set_hvac_mode", {"entity_id": "climate.living_room", "hvac_mode": "off"}],
+                ],
+            ),
+        ),
     ],
     ids=["16", "18", "20", "22", "24", "26"],
 )
@@ -165,9 +246,7 @@ async def test_non_finite_thermal_data_is_never_persisted(hass):
     store._store = AsyncMock()
     store._store.async_save = AsyncMock()
 
-    await store.async_save_thermal_data(
-        {"room_bad": {"x": [math.nan]}, "room_good": {"x": [1.0, 2.0]}}
-    )
+    await store.async_save_thermal_data({"room_bad": {"x": [math.nan]}, "room_good": {"x": [1.0, 2.0]}})
 
     payload = store._store.async_save.call_args.args[0]
     assert "room_bad" not in payload["thermal_data"]

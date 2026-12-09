@@ -1078,8 +1078,8 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         if not room.get("is_outdoor", False):
             room = await self._async_adopt_device_setpoints(room, settings)
 
-        current_temp, current_temp_raw, current_humidity, has_external_sensor, sensor_reason = (
-            self._read_room_sensors(room, area_id)
+        current_temp, current_temp_raw, current_humidity, has_external_sensor, sensor_reason = self._read_room_sensors(
+            room, area_id
         )
 
         # --- Outdoor room: skip all control logic ---

@@ -76,9 +76,7 @@ def test_recent_last_reported_is_fresh():
 
 
 def test_old_last_reported_is_stale():
-    assert is_stale(
-        last_reported=NOW - timedelta(seconds=DEFAULT_MAX_AGE_SECONDS + 1), last_updated=None, now=NOW
-    )
+    assert is_stale(last_reported=NOW - timedelta(seconds=DEFAULT_MAX_AGE_SECONDS + 1), last_updated=None, now=NOW)
 
 
 def test_last_updated_is_used_when_last_reported_missing():
@@ -86,9 +84,7 @@ def test_last_updated_is_used_when_last_reported_missing():
 
 
 def test_last_reported_wins_over_last_updated():
-    assert not is_stale(
-        last_reported=NOW - timedelta(minutes=1), last_updated=NOW - timedelta(hours=2), now=NOW
-    )
+    assert not is_stale(last_reported=NOW - timedelta(minutes=1), last_updated=NOW - timedelta(hours=2), now=NOW)
 
 
 def test_naive_timestamp_is_treated_as_utc():
@@ -107,9 +103,9 @@ def test_unknown_timestamp_type_is_not_stale(timestamp):
 
 
 def test_reading_rejects_stale_even_if_finite():
-    assert validate_reading(
-        21.0, last_reported=NOW - timedelta(hours=2), last_updated=None, now=NOW
-    ) == LogicReading(None, SENSOR_STALE)
+    assert validate_reading(21.0, last_reported=NOW - timedelta(hours=2), last_updated=None, now=NOW) == LogicReading(
+        None, SENSOR_STALE
+    )
 
 
 def test_reading_returns_value_when_fresh_and_finite():
@@ -166,17 +162,13 @@ def test_parsed_reading_rejects_nan():
 
 
 def test_parsed_reading_applies_humidity_bounds():
-    assert validate_parsed_reading(_state("150"), 150.0, "humidity", now=NOW) == SensorReading(
-        None, SENSOR_INVALID
-    )
+    assert validate_parsed_reading(_state("150"), 150.0, "humidity", now=NOW) == SensorReading(None, SENSOR_INVALID)
     assert validate_parsed_reading(_state("55"), 55.0, "humidity", now=NOW) == SensorReading(55.0)
 
 
 def test_parsed_reading_rejects_stale_reading():
     stale_state = _state("18.0", reported=NOW - timedelta(hours=2))
-    assert validate_parsed_reading(stale_state, 18.0, "temperature", now=NOW) == SensorReading(
-        None, SENSOR_STALE
-    )
+    assert validate_parsed_reading(stale_state, 18.0, "temperature", now=NOW) == SensorReading(None, SENSOR_STALE)
 
 
 def test_temperature_celsius_bounds():

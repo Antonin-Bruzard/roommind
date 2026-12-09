@@ -125,9 +125,7 @@ class RoomMindStore:
         # the other rooms keep their learned model.
         self._thermal_data, thermal_dropped = sanitize_thermal_data(self._thermal_data)
         if thermal_dropped:
-            _LOGGER.warning(
-                "Discarded invalid stored thermal data for %d room(s)", len(thermal_dropped)
-            )
+            _LOGGER.warning("Discarded invalid stored thermal data for %d room(s)", len(thermal_dropped))
 
         # One-time migrations (combined into single pass + single save)
         device_migrated = 0
