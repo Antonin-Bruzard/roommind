@@ -94,3 +94,22 @@ def test_write_permissions_are_minimal(path: Path) -> None:
 @pytest.mark.parametrize("path", _workflow_files(), ids=lambda p: p.name)
 def test_no_pull_request_target(path: Path) -> None:
     assert "pull_request_target" not in _trigger_names(_load(path)), f"{path.name}: pull_request_target is not allowed"
+
+
+def test_publish_job_only_downloads_the_artifact() -> None:
+    path = WORKFLOWS_DIR / "fork-release.yml"
+    if not path.exists():
+        pytest.skip("no fork-release.yml")
+    publish = (_load(path).get("jobs") or {}).get("publish")
+    assert isinstance(publish, dict), "fork-release.yml: missing publish job"
+    refs = [
+        step["uses"]
+        for step in publish.get("steps") or []
+        if isinstance(step, dict) and isinstance(step.get("uses"), str)
+    ]
+    assert refs, "fork-release.yml:publish: must download the artifact"
+    for ref in refs:
+        action = ref.split("@", 1)[0]
+        assert action == "actions/download-artifact", (
+            f"fork-release.yml:publish: only actions/download-artifact is allowed, found {action}"
+        )
