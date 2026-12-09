@@ -167,7 +167,7 @@ async def test_critere_9_vacation_stays_for_other_rooms(hass, guest_store):
 async def test_critere_10_end_date_reached_turns_mode_off(hass, guest_store):
     await guest_store.async_set_section(
         SECTION_GUEST,
-        {"guest_rooms": [GUEST_AREA], "guest_schedules": {GUEST_AREA: GUEST_SCHEDULE}, "end_date": "2026-06-21"},
+        {"guest_rooms": [GUEST_AREA], "guest_schedules": {GUEST_AREA: GUEST_SCHEDULE}, "end_date": "2026-06-20"},
     )
     await guest_store.async_set_guest_mode_active(True)
 
@@ -177,8 +177,31 @@ async def test_critere_10_end_date_reached_turns_mode_off(hass, guest_store):
     assert adjusted_room["schedules"] == [{"entity_id": "schedule.original"}]
     # La configuration d'origine est intacte.
     guest = guest_store.get_guest()
-    assert guest["end_date"] == "2026-06-21"
+    assert guest["end_date"] == "2026-06-20"
     assert guest["guest_rooms"] == [GUEST_AREA]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("now", "expected_active"),
+    [
+        (datetime(2026, 6, 20, 23, 59, tzinfo=UTC), True),  # veille
+        (datetime(2026, 6, 21, 0, 0, tzinfo=UTC), True),  # jour de fin, matin
+        (datetime(2026, 6, 21, 23, 59, tzinfo=UTC), True),  # jour de fin, 23:59
+        (datetime(2026, 6, 22, 0, 0, tzinfo=UTC), False),  # lendemain 00:00
+    ],
+)
+async def test_critere_10_end_date_is_inclusive(hass, guest_store, now, expected_active):
+    await guest_store.async_set_section(
+        SECTION_GUEST,
+        {"guest_rooms": [GUEST_AREA], "guest_schedules": {GUEST_AREA: GUEST_SCHEDULE}, "end_date": "2026-06-21"},
+    )
+    await guest_store.async_set_guest_mode_active(True)
+
+    adjusted_room, _ = await async_adjust_room(hass, _room(), {}, now=now)
+
+    assert guest_store.is_guest_mode_active() is expected_active
+    assert (GUEST_ROOM_MARKER in adjusted_room) is expected_active
 
 
 @pytest.mark.asyncio
@@ -192,20 +215,6 @@ async def test_critere_10_past_end_date_turns_off_at_first_cycle(hass, guest_sto
     await async_adjust_room(hass, _room(), {}, now=NOW)
 
     assert guest_store.is_guest_mode_active() is False
-
-
-@pytest.mark.asyncio
-async def test_critere_10_future_end_date_keeps_mode_on(hass, guest_store):
-    await guest_store.async_set_section(
-        SECTION_GUEST,
-        {"guest_rooms": [GUEST_AREA], "guest_schedules": {GUEST_AREA: GUEST_SCHEDULE}, "end_date": "2026-06-22"},
-    )
-    await guest_store.async_set_guest_mode_active(True)
-
-    adjusted_room, _ = await async_adjust_room(hass, _room(), {}, now=NOW)
-
-    assert guest_store.is_guest_mode_active() is True
-    assert adjusted_room[GUEST_ROOM_MARKER] is True
 
 
 @pytest.mark.asyncio
@@ -417,7 +426,7 @@ async def test_h2_without_fork_store_is_upstream(hass):
 
 
 @pytest.mark.asyncio
-@pytest.mark.freeze_time("2026-06-21 08:00:00", tz_offset=0)
+@pytest.mark.freeze_time("2026-06-22 00:00:00", tz_offset=0)
 async def test_critere_10_uses_home_assistant_time(hass, guest_store):
     """L'echeance est lue a l'heure HA (dt_util.now), sans horloge injectee."""
     await guest_store.async_set_section(

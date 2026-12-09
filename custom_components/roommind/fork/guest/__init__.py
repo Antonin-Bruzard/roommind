@@ -64,14 +64,18 @@ def _local_date(now: datetime | None) -> date:
 
 
 def _end_date_reached(end_date: str | None, now: datetime | None) -> bool:
-    """Vrai quand la date de fin est atteinte (jour inclus) (A14)."""
+    """Vrai le lendemain de la date de fin (jour de fin inclus) (A14).
+
+    Les invites partent le jour de ``end_date`` : la chambre reste chauffee
+    ce jour-la et le mode s'eteint a 00:00 le lendemain.
+    """
     if not end_date:
         return False
     try:
         parsed = date.fromisoformat(end_date)
     except ValueError:  # pragma: no cover - le store valide deja la date
         return False
-    return _local_date(now) >= parsed
+    return _local_date(now) > parsed
 
 
 def is_guest_room(room: dict) -> bool:
@@ -80,7 +84,7 @@ def is_guest_room(room: dict) -> bool:
 
 
 async def _async_end_mode_if_due(store: ForkStore, guest: dict, now: datetime | None) -> bool:
-    """Eteint le mode invite si sa date de fin est atteinte. Renvoie l'etat actif."""
+    """Eteint le mode invite le lendemain de sa date de fin. Renvoie l'etat actif."""
     active = store.is_guest_mode_active()
     if active and _end_date_reached(guest.get("end_date"), now):
         await store.async_set_guest_mode_active(False)
