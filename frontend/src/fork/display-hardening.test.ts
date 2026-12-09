@@ -18,6 +18,7 @@ const SINKS: Array<{ name: string; re: RegExp }> = [
   { name: "document.write", re: /document\s*\.\s*writeln?\b/i },
   { name: "unsafeHTML", re: /\bunsafehtml\b/i },
   { name: "unsafeSVG", re: /\bunsafesvg\b/i },
+  { name: "unsafeMathML", re: /\bunsafemathml\b/i },
   { name: "unsafeStatic", re: /\bunsafestatic\b/i },
   { name: "setHTMLUnsafe", re: /sethtmlunsafe/i },
   { name: "parseHTMLUnsafe", re: /parsehtmlunsafe/i },
@@ -27,7 +28,7 @@ const SINKS: Array<{ name: string; re: RegExp }> = [
   { name: "ha-markdown", re: /\bha-markdown\b/i },
 ];
 
-const UNSAFE_IMPORT_RE = /import\s+([^;]*?)\s+from\s+["']([^"']+)["']/g;
+const UNSAFE_IMPORT_RE = /(?:import|export)\s+([^;]*?)\s+from\s+["']([^"']+)["']/g;
 
 function importViolations(file: string, text: string): string[] {
   const out: string[] = [];
@@ -35,7 +36,7 @@ function importViolations(file: string, text: string): string[] {
     const clause = match[1].trim();
     const module = match[2];
     if (/lit\/static-html/.test(module)) out.push(`${file}: import ${module}`);
-    if (/lit\/directives\/unsafe-(?:html|svg)/.test(module)) {
+    if (/lit\/directives\/unsafe-(?:html|svg|mathml)/.test(module)) {
       const canonical = /unsafe-html\.js$/.test(module) && /^\{\s*unsafeHTML\s*\}$/.test(clause);
       if (!(file === ALLOWED_FILE && canonical)) out.push(`${file}: import ${module} (${clause})`);
     }
@@ -86,8 +87,13 @@ function sourceViolations(file: string, text: string): string[] {
   }
 
   if (file === ALLOWED_FILE) {
-    const calls = text.matchAll(/unsafeHTML\s*\(/g);
-    for (const call of calls) {
+    // One occurrence per allowed direct call plus the single named import; anything else
+    // (a reference, a callback handed to `.map`, a call split by a comment) is a violation.
+    const uses = text.match(/\bunsafeHTML\b/g)?.length ?? 0;
+    const direct = text.match(/\bunsafeHTML\(/g)?.length ?? 0;
+    if (uses && uses !== direct + 1)
+      out.push(`${file}: unsafeHTML used other than as a direct call`);
+    for (const call of text.matchAll(/unsafeHTML\s*\(/g)) {
       const open = call.index! + call[0].length - 1;
       const arg = argumentAt(text, open);
       if (arg == null || !isAllowedHelpArgument(arg)) {
@@ -110,19 +116,13 @@ const LOCALES = import.meta.glob("../locales/*.json", {
   eager: true,
 }) as Record<string, string>;
 
-// The 11 strings rendered through the allowed `unsafeHTML` form.
+// Derived from the help file so a key added by the upstream is covered.
 const HELP_KEYS = [
-  "schedule.help_temps_1",
-  "schedule.help_temps_2",
-  "schedule.help_temps_3",
-  "schedule.help_temps_4",
-  "schedule.help_block",
-  "schedule.help_block_note",
-  "schedule.help_split",
-  "schedule.help_split_note",
-  "schedule.help_preheat",
-  "schedule.help_preheat_note",
-  "schedule.help_multi",
+  ...new Set(
+    [
+      ...(SOURCES[`../${ALLOWED_FILE}`] ?? "").matchAll(/unsafeHTML\(\s*localize\(\s*"([^"]+)"/g),
+    ].map((match) => match[1]),
+  ),
 ];
 
 const INLINE_TAGS = new Set(["code", "strong", "b", "em", "i", "br"]);
@@ -152,6 +152,17 @@ describe("string to markup guard", () => {
     expect(sourceViolations(ALLOWED_FILE, text)).not.toEqual([]);
   });
 
+  test("a reference or a callback is rejected", () => {
+    const imported = 'import { unsafeHTML } from "lit/directives/unsafe-html.js";\n';
+    for (const body of [
+      "const r = unsafeHTML;\nr(v);\n",
+      "values.map(unsafeHTML);\n",
+      "unsafeHTML /* c */ (someValue);\n",
+    ]) {
+      expect(sourceViolations(ALLOWED_FILE, imported + body)).not.toEqual([]);
+    }
+  });
+
   test("the allowed help forms pass", () => {
     const text =
       'import { unsafeHTML } from "lit/directives/unsafe-html.js";\n' +
@@ -162,6 +173,10 @@ describe("string to markup guard", () => {
 
   test("a markup assignment is rejected", () => {
     expect(sourceViolations("components/other.ts", "el.innerHTML = value;")).not.toEqual([]);
+  });
+
+  test("the help file yields its keys", () => {
+    expect(HELP_KEYS.length).toBeGreaterThan(0);
   });
 });
 
@@ -178,6 +193,8 @@ describe("allowed inline markup in the help strings", () => {
         );
         const unexpected = tags.filter((tag) => !INLINE_TAGS.has(tag));
         expect(unexpected, `${file}: ${key}`).toEqual([]);
+        const rest = value.replace(/<\/?(?:code|strong|b|em|i)>|<br\s*\/?>/g, "");
+        expect(rest, `${file}: ${key} strict`).not.toMatch(/<[a-zA-Z/!]/);
       }
     });
   }
