@@ -459,6 +459,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
     if coordinator:
         valve = _build_valve_state(coordinator)
 
+    # fork-hook: H11 (S20) - personal data (presence, vacation, wake, notify) is not part of this export
     return {
         "schema_version": DIAGNOSTICS_SCHEMA_VERSION,
         "integration": {
@@ -483,4 +484,3 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
         # Live AC sensor offsets {entity: {"heat"|"cool"|"idle": [offset K, readings]}}; settings hold the last save
         "ac_head_offsets": (coordinator._head_offsets.get_state() if coordinator is not None else {}),
     }
-    # fork-hook: H11 (S20) - personal data (presence, vacation, wake, notify) is not part of this export

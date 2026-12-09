@@ -23,5 +23,5 @@ def test_valid_override_duration_is_accepted(hours):
     assert _override_schema({**_BASE, "duration": hours})["duration"] == hours
 
 
-def test_override_without_duration_stays_permanent():
+def test_override_without_duration_is_bounded_by_the_store():
     assert "duration" not in _override_schema(dict(_BASE))

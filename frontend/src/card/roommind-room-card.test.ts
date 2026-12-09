@@ -85,3 +85,36 @@ test("an admin keeps the editable comfort and eco steppers", async () => {
   const temps = card.shadowRoot!.querySelector(".temps-section")!;
   expect(temps.querySelectorAll(".step").length).toBeGreaterThan(0);
 });
+
+test("a non-admin's quick choices send the expected override messages", async () => {
+  const card = await renderCard(false);
+  const ws = card.hass.callWS as unknown as {
+    mock: { calls: [{ type: string; override_type?: string; heat?: number; cool?: number }][] };
+  };
+  const click = async (selector: string) => {
+    const el = card.shadowRoot!.querySelector(selector) as HTMLElement | null;
+    expect(el).not.toBeNull();
+    el!.click();
+    await card.updateComplete;
+    await Promise.resolve();
+  };
+
+  await click(".segment.comfort");
+  await click(".segment.eco");
+  await click(".segment.schedule");
+  await click(".segment.custom");
+  await click(".duration .chip");
+
+  const messages = ws.mock.calls.map(([message]) => message);
+  const types = messages.map((message) => message.type);
+  expect(types).toContain("roommind/override/clear");
+  const sets = messages.filter((message) => message.type === "roommind/override/set");
+  expect(sets.some((message) => message.override_type === "boost")).toBe(true);
+  expect(sets.some((message) => message.override_type === "eco")).toBe(true);
+  expect(
+    sets.some(
+      (message) =>
+        message.override_type === "custom" && message.heat != null && message.cool != null,
+    ),
+  ).toBe(true);
+});

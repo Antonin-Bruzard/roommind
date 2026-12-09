@@ -563,7 +563,7 @@ export function targetReason(
   if (override.active && override.type && !suppressed) {
     const until = override.until;
     let detail: string;
-    if (until == null) detail = localize("detail.reason.permanent", l);
+    if (until == null) detail = localize("detail.reason.override_24h", l);
     else {
       const left = formatRemaining(until, l, nowMs / 1000);
       detail = left

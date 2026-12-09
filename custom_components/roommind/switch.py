@@ -17,11 +17,9 @@ from .coordinator import RoomMindCoordinator
 from .utils.area_utils import rooms_with_area
 
 
+# fork-hook: H11 (S21) - configuration writes refuse a non-admin user, calls without a user pass
 async def _async_require_admin_for_user(hass: HomeAssistant, context: Context | None) -> None:
-    """Refuse a configuration write from a non-admin user; calls without a user stay allowed.
-
-    fork-hook: H11 (S21)
-    """
+    """Refuse a configuration write from a non-admin user; calls without a user stay allowed."""
     user_id = context.user_id if context is not None else None
     if not user_id:
         return
