@@ -703,6 +703,17 @@ export function placeEventStrips(
   );
 }
 
+// fork-hook: H11
+/** A block separated from the previous one by a faint top rule. */
+function tooltipDivider(text?: string): HTMLDivElement {
+  const div = document.createElement("div");
+  div.style.borderTop = "1px solid rgba(128, 128, 128, 0.3)";
+  div.style.marginTop = "4px";
+  div.style.paddingTop = "4px";
+  if (text != null) div.textContent = text;
+  return div;
+}
+
 export function buildChartOptions(
   visibleY: number[],
   points: AnalyticsDataPoint[],
@@ -782,6 +793,7 @@ export function buildChartOptions(
       axisPointer: { snap: false },
       valueFormatter: (v: number | null) =>
         v == null ? "" : `${formatNumber(v, hass, 1)}\u00A0${unit}`,
+      // fork-hook: H11
       formatter: (
         params: Array<{
           seriesName: string;
@@ -799,9 +811,14 @@ export function buildChartOptions(
           zone,
         );
         const hidden = ctx.hidden ?? new Set<string>();
-        let markup = `<div style="font-weight:500;margin-bottom:4px">${time}</div>`;
+        const tooltipEl = document.createElement("div");
+        const timeEl = document.createElement("div");
+        timeEl.style.fontWeight = "500";
+        timeEl.style.marginBottom = "4px";
+        timeEl.textContent = time;
+        tooltipEl.append(timeEl);
         // Rows per panel, each panel under its own heading, so a value reads with its plot
-        const groups = new Map<SubPanel | "main", string[]>();
+        const groups = new Map<SubPanel | "main", HTMLDivElement[]>();
         const panelOf = (sid: string): SubPanel | "main" =>
           SUB_PANEL_ORDER.find((p) => SUB_PANELS[p].series === sid) ?? "main";
         let roomVal: number | null = null;
@@ -851,23 +868,39 @@ export function buildChartOptions(
           }
           const group = panelOf(sid);
           const rows = groups.get(group) ?? [];
-          rows.push(
-            `<div>${p.color ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${p.color};margin-right:6px"></span>` : ""}${p.seriesName}: ${value}</div>`,
-          );
+          const row = document.createElement("div");
+          if (p.color) {
+            const dot = document.createElement("span");
+            dot.style.display = "inline-block";
+            dot.style.width = "8px";
+            dot.style.height = "8px";
+            dot.style.borderRadius = "50%";
+            dot.style.background = p.color;
+            dot.style.marginRight = "6px";
+            row.append(dot);
+          }
+          row.append(document.createTextNode(`${p.seriesName}: ${value}`));
+          rows.push(row);
           groups.set(group, rows);
           if (p.seriesId === "room_temp") roomVal = v;
           if (p.seriesId === "backtest_temp") predVal = v;
         }
-        markup += (groups.get("main") ?? []).join("");
+        tooltipEl.append(...(groups.get("main") ?? []));
         if (roomVal !== null && predVal !== null) {
           const delta = roomVal - predVal;
           const sign = delta >= 0 ? "+" : "";
-          markup += `<div style="border-top:1px solid rgba(128,128,128,0.3);margin-top:4px;padding-top:4px">${localize("analytics.backtest_delta", l)}: ${sign}${formatNumber(delta, hass, 2)}\u00A0${unit}</div>`;
+          tooltipEl.append(
+            tooltipDivider(
+              `${localize("analytics.backtest_delta", l)}: ${sign}${formatNumber(delta, hass, 2)}\u00A0${unit}`,
+            ),
+          );
         }
         for (const panel of SUB_PANEL_ORDER) {
           const rows = groups.get(panel);
           if (!rows) continue;
-          markup += `<div style="border-top:1px solid rgba(128,128,128,0.3);margin-top:4px;padding-top:4px">${rows.join("")}</div>`;
+          const section = tooltipDivider();
+          section.append(...rows);
+          tooltipEl.append(section);
         }
         if (closest) {
           const parts: string[] = [];
@@ -884,11 +917,17 @@ export function buildChartOptions(
           }
           if (closest.window_open) parts.push(localize("analytics.window_open_period", l));
           if (parts.length > 0) {
-            markup += `<div style="border-top:1px solid rgba(128,128,128,0.3);margin-top:4px;padding-top:4px;opacity:0.75">${parts.join(" \u00B7 ")}</div>`;
+            const section = tooltipDivider();
+            section.style.opacity = "0.75";
+            section.textContent = parts.join(" \u00B7 ");
+            tooltipEl.append(section);
           }
           if (closest.blind_position != null) {
             // Home Assistant's position (100 = open), as on the room page
-            markup += `<div style="opacity:0.75">${localize("analytics.blind_position", l)} ${formatPercent(closest.blind_position, hass)}</div>`;
+            const line = document.createElement("div");
+            line.style.opacity = "0.75";
+            line.textContent = `${localize("analytics.blind_position", l)} ${formatPercent(closest.blind_position, hass)}`;
+            tooltipEl.append(line);
           }
         }
         // HA 2026.6's ha-chart-base pipes the tooltip formatter result through
@@ -896,8 +935,6 @@ export function buildChartOptions(
         // rendered as escaped text — the raw HTML shows up as code. Returning
         // an HTMLElement renders correctly there and is also a valid return
         // value for ECharts' html tooltip on older HA, so both paths work.
-        const tooltipEl = document.createElement("div");
-        tooltipEl.innerHTML = markup;
         return tooltipEl;
       },
     },
