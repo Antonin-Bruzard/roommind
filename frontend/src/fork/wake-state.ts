@@ -23,10 +23,21 @@ export interface RetainedWake {
   person: string;
 }
 
-/** The earliest retained wake-up among the given people (A10). */
+/**
+ * Same rule as the server (A9): absent only when the state is `not_home` or a zone other than
+ * `home`; `unknown`, `unavailable` or a missing entity count as present (comfort fallback).
+ */
+export function isHome(hass: HomeAssistant, entity: string): boolean {
+  const state = hass.states?.[entity]?.state;
+  if (state === undefined || state === "unknown" || state === "unavailable") return true;
+  return state === "home";
+}
+
+/** The earliest retained wake-up among the given people who are present (A10). */
 export function earliestWake(hass: HomeAssistant, persons: string[]): RetainedWake | null {
   let best: RetainedWake | null = null;
   for (const person of persons) {
+    if (!isHome(hass, person)) continue;
     const time = timestampState(hass, wakeSensorId(person));
     if (time && (!best || new Date(time) < new Date(best.time))) best = { time, person };
   }

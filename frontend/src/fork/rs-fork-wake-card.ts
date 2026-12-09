@@ -22,7 +22,14 @@ import {
   MIN_COMFORT_MIN,
   validateWakeRoom,
 } from "./wake-validate";
-import { earliestWake, personName, timestampState, wakeSensorId, isWakeSource } from "./wake-state";
+import {
+  earliestWake,
+  personName,
+  timestampState,
+  wakeSensorId,
+  isWakeSource,
+  isHome,
+} from "./wake-state";
 
 const SAVE_DELAY_MS = 600;
 
@@ -166,7 +173,7 @@ export class RsForkWakeCard extends LitElement {
   }
 
   private _present(entity: string): boolean {
-    return this.hass.states[entity]?.state !== "not_home";
+    return isHome(this.hass, entity);
   }
 
   // --- render ----------------------------------------------------------------------------
@@ -451,7 +458,7 @@ export class RsForkWakeCard extends LitElement {
         bad
           ? html`<p class="msg error">
               <ha-icon icon="mdi:alert" aria-hidden="true"></ha-icon
-              >${this._t("fork.wake.err.no_source")}
+              >${this._t(!source ? (person.sources.every((x) => !x) ? "fork.wake.err.no_source" : "fork.wake.err.source_empty") : "fork.wake.err.source_invalid")}
             </p>`
           : problem
             ? html`<p class="msg warn">

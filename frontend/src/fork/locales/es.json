@@ -71,5 +71,7 @@
   "fork.wake.off_confirm": "Delete settings",
   "fork.wake.pending": "Saved, active in a few seconds.",
   "fork.wake.preview.active_hint": "The morning comfort slot starts at {time}.",
-  "fork.guest.pending": "Saved, active in a few seconds."
+  "fork.guest.pending": "Saved, active in a few seconds.",
+  "fork.wake.err.source_empty": "Empty source: pick a sensor or remove this line.",
+  "fork.wake.err.source_invalid": "This source is already used or is not a sensor."
 }
