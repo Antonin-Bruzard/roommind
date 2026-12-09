@@ -16,7 +16,12 @@ from ..const import (
     TargetTemps,
     async_device_call,
 )
-from ..control.mpc_controller import async_idle_device, async_turn_off_climate, resolve_hvac_mode
+from ..control.mpc_controller import (
+    async_idle_device,
+    async_turn_off_climate,
+    device_limit_ha,
+    resolve_hvac_mode,
+)
 from ..utils.device_utils import build_rooms_devices_map, get_trv_eids
 from ..utils.temp_utils import celsius_to_ha_temp
 
@@ -178,14 +183,17 @@ class ValveManager:
                         "set_hvac_mode",
                         {"entity_id": eid, "hvac_mode": vp_resolved},
                     )
+                    # fork-hook: H11 — validated device limit before sending (S18)
                     boost_temp = celsius_to_ha_temp(self.hass, HEATING_BOOST_TARGET)
                     if eid_state:
-                        dev_max = eid_state.attributes.get("max_temp")
+                        dev_max = device_limit_ha(eid_state.attributes, "max_temp")
                         if dev_max is not None and boost_temp > dev_max:
                             boost_temp = dev_max
                     is_range = eid_state and eid_state.attributes.get("target_temp_low") is not None
                     if is_range:
-                        cur_high = eid_state.attributes.get("target_temp_high", boost_temp)
+                        cur_high = device_limit_ha(eid_state.attributes, "target_temp_high")
+                        if cur_high is None:
+                            cur_high = boost_temp
                         await async_device_call(
                             self.hass,
                             "climate",

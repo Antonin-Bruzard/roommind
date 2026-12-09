@@ -304,6 +304,51 @@ def _snap_to_step(value: float, step: float | None) -> float:
     return round(round(value / step) * step, 2)
 
 
+#: Broad plausible range for a device limit in HA display units (°C or °F).
+_DEVICE_LIMIT_ABS_MIN = -100.0
+_DEVICE_LIMIT_ABS_MAX = 300.0
+#: Home Assistant's default climate range, used when a device reports an unusable limit.
+_HA_DEFAULT_MIN_TEMP = 7.0
+_HA_DEFAULT_MAX_TEMP = 35.0
+
+
+def _validated_device_number(
+    attributes: Any,
+    name: str,
+    *,
+    minimum: float | None = None,
+    maximum: float | None = None,
+) -> float | None:
+    """A finite, bounded device attribute, or ``None`` when it is unusable.
+
+    fork-hook: H11 — single validated reader for device limits and step (S18).
+    """
+    raw = attributes.get(name) if attributes is not None else None
+    if raw is None:
+        return None
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    if minimum is not None and value < minimum:
+        return None
+    if maximum is not None and value > maximum:
+        return None
+    return value
+
+
+def device_limit_ha(attributes: Any, name: str) -> float | None:
+    """A device ``min_temp`` / ``max_temp`` in HA units, or ``None`` when unusable."""
+    return _validated_device_number(attributes, name, minimum=_DEVICE_LIMIT_ABS_MIN, maximum=_DEVICE_LIMIT_ABS_MAX)
+
+
+def device_step_ha(attributes: Any) -> float | None:
+    """A device ``target_temp_step`` in HA units, or ``None`` when unusable."""
+    return _validated_device_number(attributes, "target_temp_step", minimum=0.001, maximum=10.0)
+
+
 def _resolve_step(hass: HomeAssistant, attributes: Any) -> float | None:
     """Setpoint step of a device: its ``target_temp_step`` or a °F whole-degree fallback.
 
@@ -313,9 +358,9 @@ def _resolve_step(hass: HomeAssistant, attributes: Any) -> float | None:
     cycle (#416).  The fallback applies only while the device shows a whole
     number, so entities that report tenths keep their resolution.
     """
-    step = attributes.get("target_temp_step")
+    step = device_step_ha(attributes)
     if step is not None:
-        return float(step)
+        return step
     if hass.config.units.temperature_unit != UnitOfTemperature.FAHRENHEIT:
         return None
     try:
@@ -369,21 +414,17 @@ def _resolve_idle_setpoint(
     min_temp: float | None = None
     if state:
         raw = state.attributes.get("min_temp")
-        if raw is not None:
-            try:
-                val = float(raw)
-            except (ValueError, TypeError):
-                val = -1.0
-            if val > 0:
-                min_temp = val
-            elif fallback_setpoint is None:
-                _LOGGER.warning(
-                    "Area '%s': device '%s' reports min_temp=%s (<= 0), "
-                    "no fallback available — cannot lower setpoint (Z2M/firmware bug?)",
-                    area_id,
-                    entity_id,
-                    raw,
-                )
+        val = device_limit_ha(state.attributes, "min_temp")
+        if val is not None and val > 0:
+            min_temp = val
+        elif fallback_setpoint is None:
+            _LOGGER.warning(
+                "Area '%s': device '%s' reports min_temp=%s (<= 0 or unusable), "
+                "no fallback available — cannot lower setpoint (Z2M/firmware bug?)",
+                area_id,
+                entity_id,
+                raw,
+            )
 
     return min_temp if min_temp is not None else fallback_setpoint
 
@@ -402,22 +443,12 @@ async def _send_idle_setpoint(
         _setpoint_override_warned.discard(entity_id)
         return
 
-    dev_min = state.attributes.get("min_temp")
-    dev_max = state.attributes.get("max_temp")
-    if dev_min is not None:
-        try:
-            dev_min_f = float(dev_min)
-            if setpoint < dev_min_f:
-                setpoint = dev_min_f
-        except (ValueError, TypeError):
-            pass
-    if dev_max is not None:
-        try:
-            dev_max_f = float(dev_max)
-            if setpoint > dev_max_f:
-                setpoint = dev_max_f
-        except (ValueError, TypeError):
-            pass
+    dev_min = device_limit_ha(state.attributes, "min_temp")
+    dev_max = device_limit_ha(state.attributes, "max_temp")
+    if dev_min is not None and setpoint < dev_min:
+        setpoint = dev_min
+    if dev_max is not None and setpoint > dev_max:
+        setpoint = dev_max
     if current is not None and round(float(current), 1) == round(setpoint, 1):
         return
 
@@ -633,7 +664,7 @@ async def async_turn_off_climate(
     # Fallback: device does not support "off" → set to min_temp / max_temp
     assert state is not None  # guaranteed: hvac_modes non-empty implies state exists
     is_cooling = "cool" in hvac_modes or "heat_cool" in hvac_modes
-    fallback_temp = state.attributes.get("max_temp") if is_cooling else state.attributes.get("min_temp")
+    fallback_temp = device_limit_ha(state.attributes, "max_temp" if is_cooling else "min_temp")
 
     if fallback_temp is None:
         _LOGGER.warning(
@@ -827,21 +858,21 @@ async def async_idle_device(
         # Convert to HA units FIRST, then clamp to device min/max
         # (device attributes min_temp/max_temp are in HA units, not Celsius)
         ha_t = celsius_to_ha_temp(hass, setback_temp)
-        min_t = state.attributes.get("min_temp")
-        max_t = state.attributes.get("max_temp")
+        min_t = device_limit_ha(state.attributes, "min_temp")
+        max_t = device_limit_ha(state.attributes, "max_temp")
         if min_t is not None:
-            ha_t = max(ha_t, float(min_t))
+            ha_t = max(ha_t, min_t)
         if max_t is not None:
-            ha_t = min(ha_t, float(max_t))
+            ha_t = min(ha_t, max_t)
         step = _resolve_step(hass, state.attributes)
         if step is None and head_offset:
             step = _learned_setback_step(hass, state.attributes)
         if step is not None:
             ha_t = _snap_to_step(ha_t, step)
             if min_t is not None:
-                ha_t = max(ha_t, float(min_t))
+                ha_t = max(ha_t, min_t)
             if max_t is not None:
-                ha_t = min(ha_t, float(max_t))
+                ha_t = min(ha_t, max_t)
 
         # Redundancy check: already at setback temp
         current_temp_attr = state.attributes.get("temperature")
@@ -991,8 +1022,9 @@ def device_setpoint_ha(hass: HomeAssistant, state: Any, celsius: float) -> float
     attrs = state.attributes if state is not None else {}
     value = _snap_to_step(value, _resolve_step(hass, attrs))
     for limit, pick in (("min_temp", max), ("max_temp", min)):
-        if attrs.get(limit) is not None:
-            value = pick(value, float(attrs[limit]))
+        bound = device_limit_ha(attrs, limit)
+        if bound is not None:
+            value = pick(value, bound)
     return value
 
 
@@ -1005,16 +1037,12 @@ def boost_cap_ha(hass: HomeAssistant, state: Any) -> float | None:
     whole degrees gets a whole-degree ceiling, so what it reads back equals what was sent;
     devices showing tenths keep the 0.5 K margin. The device_setpoint display uses the same cap (#507).
     """
-    raw_max = state.attributes.get("max_temp") if state else None
-    if raw_max is None:
+    max_t = device_limit_ha(state.attributes, "max_temp") if state else None
+    if max_t is None:
         return None
-    try:
-        max_t = float(raw_max)
-        step = float(state.attributes.get("target_temp_step") or 0.0)
-    except (TypeError, ValueError):
-        return None
+    step = device_step_ha(state.attributes)
     whole_ceiling = False
-    if step <= 0:
+    if step is None:
         # In HA units so that a whole-degree snap on °F devices (no step reported) still lands below max_temp
         step = celsius_delta_to_ha(hass, BOOST_CAP_FALLBACK_STEP)
         try:
@@ -2550,8 +2578,8 @@ class MPCController:
                     is_range = ac_state_now and ac_state_now.attributes.get("target_temp_low") is not None
                     if is_range:
                         _attrs = ac_state_now.attributes if ac_state_now else {}
-                        low = ha_heat_target if ha_heat_target is not None else _attrs.get("min_temp")
-                        high = ha_cool_target if ha_cool_target is not None else _attrs.get("max_temp")
+                        low = ha_heat_target if ha_heat_target is not None else device_limit_ha(_attrs, "min_temp")
+                        high = ha_cool_target if ha_cool_target is not None else device_limit_ha(_attrs, "max_temp")
                     else:
                         low = high = None
                     if low is not None and high is not None:
@@ -3125,10 +3153,9 @@ class MPCController:
         heat_ha = celsius_to_ha_temp(self.hass, targets.heat) if targets.heat is not None else None
         cool_ha = celsius_to_ha_temp(self.hass, targets.cool) if targets.cool is not None else None
         if state.attributes.get("target_temp_low") is not None:
-            try:
-                low = heat_ha if heat_ha is not None else float(state.attributes["min_temp"])
-                high = cool_ha if cool_ha is not None else float(state.attributes["max_temp"])
-            except (KeyError, TypeError, ValueError):
+            low = heat_ha if heat_ha is not None else device_limit_ha(state.attributes, "min_temp")
+            high = cool_ha if cool_ha is not None else device_limit_ha(state.attributes, "max_temp")
+            if low is None or high is None:
                 return
             await self._call_and_record(
                 eid,
@@ -3289,10 +3316,9 @@ class MPCController:
         state = self.hass.states.get(eid)
         if state is None:
             return ha_t
-        try:
-            low = float(state.attributes["min_temp"])
-            high = float(state.attributes["max_temp"])
-        except (KeyError, TypeError, ValueError):
+        low = device_limit_ha(state.attributes, "min_temp")
+        high = device_limit_ha(state.attributes, "max_temp")
+        if low is None or high is None:
             return ha_t
         return min(max(ha_t, low), high)
 
@@ -3395,6 +3421,45 @@ class MPCController:
                 return True
         return False
 
+    def _sanitize_temperature_data(self, data: dict, state: Any) -> dict | None:
+        """Clamp setpoints to the device's validated limits; reject non-finite values.
+
+        fork-hook: H11 — no non-finite or out-of-range setpoint leaves RoomMind (S18).
+        Returns None when a value cannot be made usable, so the caller skips the send.
+        """
+        limits: dict[str, float] = {}
+        invalid_limit = False
+        if state is not None:
+            for name in ("min_temp", "max_temp"):
+                raw = state.attributes.get(name)
+                if raw is None:
+                    continue
+                bound = device_limit_ha(state.attributes, name)
+                if bound is None:
+                    invalid_limit = True
+                else:
+                    limits[name] = bound
+        if invalid_limit:
+            # fork-hook: H11 — unusable device limit falls back to the HA default range (S18)
+            limits["min_temp"] = _HA_DEFAULT_MIN_TEMP
+            limits["max_temp"] = _HA_DEFAULT_MAX_TEMP
+        result = dict(data)
+        for key in ("temperature", "target_temp_low", "target_temp_high"):
+            if key not in result or result[key] is None:
+                continue
+            try:
+                value = float(result[key])
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(value):
+                return None
+            if "min_temp" in limits:
+                value = max(value, limits["min_temp"])
+            if "max_temp" in limits:
+                value = min(value, limits["max_temp"])
+            result[key] = value
+        return result
+
     async def _call(self, service: str, data: dict, *, temp_intent: str = "", deadband: float | None = None) -> str:
         """Send a climate service call unless the device already holds the value.
 
@@ -3404,6 +3469,14 @@ class MPCController:
         """
         eid = data.get("entity_id")
         state = self.hass.states.get(eid) if eid else None
+
+        # fork-hook: H11 — sanitize every setpoint before it is sent (S18)
+        if service == "set_temperature":
+            sanitized = self._sanitize_temperature_data(data, state)
+            if sanitized is None:
+                _LOGGER.debug("Area '%s': dropping set_temperature with an unusable value for '%s'", self._area_id, eid)
+                return _CALL_SKIPPED
+            data = sanitized
 
         # Delegate "turn off" to fallback-aware helper (handles heat-only TRVs)
         if service == "set_hvac_mode" and data.get("hvac_mode") == "off" and eid:
@@ -3484,8 +3557,8 @@ class MPCController:
         # so that e.g. 30°C clamped to 25°C is correctly seen as redundant
         # when the device is already at 25°C)
         if service == "set_temperature" and state and "temperature" in data:
-            dev_min = state.attributes.get("min_temp")
-            dev_max = state.attributes.get("max_temp")
+            dev_min = device_limit_ha(state.attributes, "min_temp")
+            dev_max = device_limit_ha(state.attributes, "max_temp")
             temp = data["temperature"]
             if dev_max is not None and temp > dev_max:
                 data = {**data, "temperature": dev_max}
@@ -3503,23 +3576,31 @@ class MPCController:
             and state.attributes.get("target_temp_low") is not None
         ):
             temp = data["temperature"]
-            dev_max = state.attributes.get("max_temp", temp)
-            dev_min = state.attributes.get("min_temp", temp)
+            dev_max = device_limit_ha(state.attributes, "max_temp")
+            dev_min = device_limit_ha(state.attributes, "min_temp")
+            dev_max = temp if dev_max is None else dev_max
+            dev_min = temp if dev_min is None else dev_min
             if temp_intent == "heat":
-                cur_high = state.attributes.get("target_temp_high", dev_max)
+                cur_high = _validated_device_number(
+                    state.attributes, "target_temp_high", minimum=_DEVICE_LIMIT_ABS_MIN, maximum=_DEVICE_LIMIT_ABS_MAX
+                )
+                cur_high = temp if cur_high is None else cur_high
                 data = {k: v for k, v in data.items() if k != "temperature"}
                 data["target_temp_low"] = temp
                 data["target_temp_high"] = max(temp, cur_high)
             elif temp_intent == "cool":
-                cur_low = state.attributes.get("target_temp_low", dev_min)
+                cur_low = _validated_device_number(
+                    state.attributes, "target_temp_low", minimum=_DEVICE_LIMIT_ABS_MIN, maximum=_DEVICE_LIMIT_ABS_MAX
+                )
+                cur_low = temp if cur_low is None else cur_low
                 data = {k: v for k, v in data.items() if k != "temperature"}
                 data["target_temp_low"] = min(temp, cur_low)
                 data["target_temp_high"] = temp
 
         # Clamp dual-setpoint data to device min/max
         if service == "set_temperature" and state and "target_temp_low" in data:
-            dev_min = state.attributes.get("min_temp")
-            dev_max = state.attributes.get("max_temp")
+            dev_min = device_limit_ha(state.attributes, "min_temp")
+            dev_max = device_limit_ha(state.attributes, "max_temp")
             if dev_min is not None and data["target_temp_low"] < dev_min:
                 data = {**data, "target_temp_low": dev_min}
             if dev_max is not None and data["target_temp_high"] > dev_max:
@@ -3529,8 +3610,8 @@ class MPCController:
         if service == "set_temperature" and state:
             step = _resolve_step(self.hass, state.attributes)
             if step is not None:
-                dev_min = state.attributes.get("min_temp")
-                dev_max = state.attributes.get("max_temp")
+                dev_min = device_limit_ha(state.attributes, "min_temp")
+                dev_max = device_limit_ha(state.attributes, "max_temp")
                 if "temperature" in data:
                     t = _snap_to_step(data["temperature"], step)
                     if dev_max is not None and t > dev_max:
@@ -3565,13 +3646,20 @@ class MPCController:
         ):
             unit_step = 1.0 if self.hass.config.units.temperature_unit == UnitOfTemperature.FAHRENHEIT else 0.5
             t = _snap_to_step(data["temperature"], unit_step)
-            dev_min = state.attributes.get("min_temp")
-            dev_max = state.attributes.get("max_temp")
+            dev_min = device_limit_ha(state.attributes, "min_temp")
+            dev_max = device_limit_ha(state.attributes, "max_temp")
             if dev_max is not None and t > dev_max:
                 t = dev_max
             if dev_min is not None and t < dev_min:
                 t = dev_min
             data = {**data, "temperature": t}
+
+        # fork-hook: H11 — final guard: nothing non-finite or out of range goes out (S18)
+        if service == "set_temperature":
+            sanitized = self._sanitize_temperature_data(data, state)
+            if sanitized is None:
+                return _CALL_SKIPPED
+            data = sanitized
 
         # --- Redundancy: primary (device state) then fallback (sent cache) ---
         skip = False

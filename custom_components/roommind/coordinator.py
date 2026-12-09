@@ -97,6 +97,7 @@ from .control.solar import compute_q_solar_norm
 from .control.thermal_model import RoomModelManager, ThermalEKF
 from .fork import (  # fork-hook: H11
     DEFAULT_MAX_AGE_SECONDS,
+    SENSOR_INVALID,
     contains_non_finite,
     sanitize_thermal_data,
     thermal_entry_is_valid,
@@ -802,6 +803,10 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 validated = validate_temperature_celsius(ha_temp_to_celsius(self.hass, raw_dev))
                 current_temp = validated.value
                 sensor_reason = validated.reason
+            else:
+                # fork-hook: H11 — keep the reason when a device reports a value
+                # that none of them can use (S18, R2)
+                sensor_reason = self._device_temp_reason(room)
 
         # --- Sensor dropout fallback: use cached temp if fresh enough ---
         current_temp_raw = current_temp  # preserve original for EKF/history
@@ -1073,8 +1078,12 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 if side is None:
                     continue
                 size = abs(after - before)
+                # fork-hook: H11 — an adopted target must be finite and plausible (S18, n2)
+                target_c = ha_temp_to_celsius(self.hass, after) - offset
+                if validate_temperature_celsius(target_c).value is None:
+                    continue
                 if size > chosen.get(side, (0.0, 0.0))[0]:
-                    chosen[side] = (size, ha_temp_to_celsius(self.hass, after) - offset)
+                    chosen[side] = (size, target_c)
                 changed_on.append(eid)
         if not changed_on or not room.get("follow_device_setpoint", False):
             return room
@@ -1113,10 +1122,10 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             step = float(step) if step is not None else None
         except (TypeError, ValueError):
             step = None
-        # fork-hook: H11 — reject a non-finite device step (S18)
-        if step is not None and not math.isfinite(step):
+        # fork-hook: H11 — reject a non-finite or implausible device step (S18)
+        if step is not None and (not math.isfinite(step) or step <= 0 or step > 10.0):
             step = None
-        if step and step > 0:
+        if step:
             return step / 2, step / 2
         default = 1.0 if ha_temp_unit_str(self.hass) == "°F" else 0.5
         return default / 2, default
@@ -1826,7 +1835,12 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                     compressor_group_modes=compressor_group_modes or None,
                     force_off=force_off,
                     # fork-hook: H11 — sensor-driven safe fallback (S18)
-                    safe_fallback=sensor_reason is not None,
+                    # A dropout past the cache behaves like an unusable reading for the
+                    # held-unit return to target (n1).
+                    safe_fallback=(
+                        sensor_reason is not None
+                        or (has_external_sensor and current_temp is None and area_id in self._had_valid_temp)
+                    ),
                 )
             except Exception:  # noqa: BLE001
                 _LOGGER.warning(
@@ -2646,6 +2660,24 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             if celsius is not None:
                 return celsius_to_ha_temp(self.hass, celsius)
         return None
+
+    def _device_temp_reason(self, room: dict) -> str | None:
+        """Why device temperatures gave no usable value, when at least one was reported.
+
+        fork-hook: H11 — keeps ``sensor_invalid`` for a room without external sensor (S18, R2).
+        """
+        reported = False
+        for entity_id in get_all_entity_ids(room.get("devices", [])):
+            state = self.hass.states.get(entity_id)
+            if state is None:
+                continue
+            raw = state.attributes.get("current_temperature")
+            if raw is None:
+                continue
+            reported = True
+            if self._validated_celsius(raw) is not None:
+                return None
+        return SENSOR_INVALID if reported else None
 
     def _observe_device_action(self, room: dict, entity_ids: Iterable[str] | None = None) -> tuple[str | None, float]:
         """Observe actual hvac_action from climate devices for model training.
