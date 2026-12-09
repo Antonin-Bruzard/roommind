@@ -20,7 +20,7 @@ Le dépôt est **public**.
 
 ## Authentification et autorisations
 
-- **S6** : toutes les commandes `roommind/fork/*` sont `@websocket_api.require_admin`, lecture comprise (la config contient des personnes). Aucun réglage du fork n'est ajouté à une commande amont non réservée aux admins.
+- **S6** : toutes les commandes `roommind/fork/*` sont `@websocket_api.require_admin`, lecture comprise (la config contient des personnes). Les réglages du fork passent uniquement par ces commandes (voir aussi S21).
 - **S7** : le fork ne crée aucune vue HTTP, aucun webhook, et n'appelle aucun service sur une entité qui n'est pas configurée pour la pièce. Refus par défaut.
 
 ## Dépendances
@@ -36,17 +36,26 @@ Le dépôt est **public**.
 - **S10** : heures de réveil et présence restent dans Home Assistant : aucun envoi externe. Seule la valeur retenue est stockée, sans historique propre au fork.
 - **S11** : aucune donnée réelle du foyer dans le dépôt, les commits, les PR ou les issues : noms, `entity_id`, noms de pièces propres au foyer, horaires, adresses, captures. Tests et exemples utilisent des valeurs factices (`person.alice`, `person.bob`, `climate.piece_exemple`).
 - **S12** : `dev/sim/bin/check-private` passe sur le diff indexé avant chaque commit ; les motifs propres au foyer restent hors du dépôt.
-- **S13** : l'export de diagnostic ne contient ni heure de réveil, ni personne, ni liste de sources de réveil (comme l'amont qui exclut personnes et occupation). Un test le vérifie.
+- **S13** : l'export de diagnostic ne contient aucune personne, présence, information de vacances, heure de réveil ni liste de sources de réveil. Un test le vérifie.
 
 ## Règles propres au projet
 
 - **S14** : chauffage sûr : une panne du fork (exception, source absente) retombe sur le comportement amont. Les accroches H2–H4 attrapent les erreurs du fork et renvoient l'entrée inchangée. Le fork n'élargit jamais les bornes de température et ne contourne ni fenêtre ouverte ni protections appareil.
-- **S15** : la synchronisation amont exécute le code amont (tests) dans un job **sans** droit d'écriture ni secret ; la poussée est faite par un job séparé qui n'exécute aucun code du dépôt. Le token d'écriture est limité à ce dépôt.
-- **S16** : aucune release automatique. Avant une release, le diff amont depuis la précédente est relu (workflows, `manifest.json`, appels réseau, nouveaux services).
+- **S15** : la synchronisation amont n'exécute aucun code amont dans un job qui a un droit d'écriture ou un secret ; le job qui crée la branche et la PR n'exécute aucun code du dépôt. Le token est limité à ce dépôt.
+- **S16** : aucune release automatique. La PR de synchronisation est relue avant fusion (workflows nouveaux ou modifiés, `manifest.json`, appels réseau, nouveaux services). Un nouveau workflow amont est désactivé avant la fusion ou aussitôt après.
 
 ## Constats de la revue de sécurité amont
 
-**À COMPLÉTER** : une revue de sécurité du code amont est en cours. Ses constats seront traduits ici en règles (à partir de `S17`).
+Exigences de durcissement issues de la revue du code amont. Elles s'appliquent à tout le code du fork, amont compris.
+
+- **S17** : toute donnée issue d'un état, d'un attribut ou de la configuration HA (noms, unités, valeurs) est affichée par une API qui échappe (`textContent`, gabarits `lit`). Pas d'`innerHTML` ni d'`unsafeHTML` avec une telle donnée. Un test injecte du balisage dans ces champs et vérifie qu'il reste du texte.
+- **S18** : toute valeur de capteur est validée avant usage : nombre fini (rejet `NaN` et infini), bornes physiques plausibles, âge maximal. Sinon la pièce passe en repli sûr. Le modèle appris ne reçoit et ne stocke jamais de valeur non finie, y compris au rechargement.
+- **S19** : toute durée de chauffe ou de refroidissement forcée et toute durée d'override ont une borne maximale, vérifiée côté serveur sur tous les chemins d'entrée.
+- **S20** : l'exigence de diagnostic S13 vaut pour tous les exports du dépôt (diagnostics HA, commandes, fichiers téléchargés).
+- **S21** : les commandes WebSocket amont qui lisent la présence ou les réglages, ou qui pilotent des appareils, sont réservées aux admins (accroche H10). Un test par commande vérifie le refus pour un non-admin.
+- **S22** : CI du fork : actions épinglées par SHA, `permissions` minimales déclarées par job, aucun auto-merge Dependabot, releases non modifiables.
+- **S23** : S17 à S22 forment le **premier lot de code** du fork. Aucune fonction nouvelle n'est fusionnée et aucune release n'est publiée tant que ce lot n'est pas fusionné avec ses tests.
+- **S24** : dépôt public : aucun détail d'une faiblesse non corrigée en amont (emplacement, scénario, nature précise) dans le code, les commentaires, les tests nommés, les commits, les PR ou les issues. Les libellés restent neutres (« durcissement des entrées »).
 
 ---
 

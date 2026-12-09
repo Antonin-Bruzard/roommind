@@ -26,12 +26,12 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 
 ## Points d'accroche dans le code amont
 
-- **A4** : seules les modifications ci-dessous sont permises dans les fichiers amont. Chacune tient en 10 lignes au plus, porte le commentaire `# fork-hook: Hn` (`//` en TypeScript) et n'a aucun effet quand la fonction est désactivée. Une nouvelle accroche exige un ADR.
+- **A4** : seules les modifications ci-dessous sont permises dans les fichiers amont. Chacune porte le commentaire neutre `# fork-hook: Hn` (`//` en TypeScript). H1 à H9 tiennent en 10 lignes au plus et n'ont aucun effet quand la fonction est désactivée ; H10 et H11 sont des durcissements toujours actifs. Une nouvelle accroche exige un ADR.
 
 | Id | Fichier | Rôle |
 |---|---|---|
 | H1 | `__init__.py` (`async_setup_entry`) | Démarrer la façade avant le premier rafraîchissement ; arrêt via `entry.async_on_unload`. |
-| H2 | `coordinator.py` (début de `_async_process_room`) | Ajuster la copie en mémoire de la pièce (mode invité). Jamais persistée. |
+| H2 | `coordinator.py` (début de `_async_process_room`) | Ajuster des **copies** en mémoire de la pièce et des réglages (mode invité). Jamais persistées, jamais partagées entre pièces. |
 | H3 | `coordinator.py` (après `read_schedule_blocks`) | Ajuster les blocs de planning (réveil, anticipation solaire). |
 | H4 | `coordinator.py` (`_resolve_schedule_targets`) | Déduire on/off des blocs ajustés, et non de l'état de l'entité `schedule`. |
 | H5 | `switch.py`, `sensor.py`, `binary_sensor.py` (`async_setup_entry`) | Ajouter les entités du fork. |
@@ -39,6 +39,8 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | H7 | `services/analytics_service.py` (après `read_schedule_blocks`) | Afficher les blocs ajustés dans les graphiques. |
 | H8 | `frontend/src/roommind-panel.ts` | Importer et afficher la section du fork. |
 | H9 | `SECURITY.md` | Grille du fork placée **avant** le texte amont, conservé intact. |
+| H10 | `websocket_api.py` | Réserver aux admins les commandes visées par S21. |
+| H11 | Fichiers amont concernés par S17 à S19 | Durcissement minimal, testé, sans changement de comportement pour des entrées valides. |
 
 - **A5** : aucun fichier amont n'est reformaté, renommé ou déplacé. `manifest.json` et `const.VERSION` gardent la version amont dans git (voir A19).
 
@@ -49,11 +51,11 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 
 ## Comportements
 
-- **A8** : tout ajout est opt-in. Sans configuration du fork, les consignes, les commandes envoyées aux appareils et la liste des entités sont identiques à l'amont. Un test le vérifie.
+- **A8** : toute fonction ajoutée est opt-in. Sans configuration du fork, les consignes, les commandes envoyées aux appareils et la liste des entités sont identiques à l'amont, aux durcissements de sécurité près (S17–S22). Un test le vérifie.
 
 ### Réveil (`fork/wake/`)
 
-- **A9** : par pièce, l'utilisateur choisit les personnes et, par personne, les sources : capteurs `next_alarm` (état = horodatage ; app compagnon) et capteur Garmin Connect (état et attribut `next_alarms`). Le créneau confort du matin démarre au réveil valide le plus tôt parmi les personnes **présentes** (présence inconnue = présente, comme l'amont). La fin reste celle du planning. Sans réveil valide : heure du planning. Le préchauffage reste celui appris par RoomMind : aucun préchauffage codé dans le fork.
+- **A9** : par pièce, l'utilisateur choisit les personnes et, par personne, les sources : capteurs `next_alarm` (état = horodatage ; app compagnon) et capteur Garmin Connect (état et attribut `next_alarms`). Réglages par pièce : fenêtre du matin (défaut 04:00–11:00) et durée minimale de confort après le réveil (défaut 60 min). Seuls comptent les réveils dans la fenêtre, des personnes **présentes** (présence inconnue = présente, comme l'amont) ; le plus tôt gagne. Le créneau du matin (premier bloc du jour qui commence dans la fenêtre) démarre à ce réveil et finit au plus tard de : fin prévue, réveil + durée minimale. Il vaut même si le réveil tombe après la fin prévue. Sans réveil valide : planning inchangé. Le préchauffage ou pré-refroidissement reste celui appris par RoomMind.
 - **A10** : le réveil retenu pour un jour est mémorisé et survit au redémarrage, car les capteurs passent au réveil suivant dès que l'alarme sonne. Il est exposé par personne dans `sensor.roommind_wake_<id_personne>` (`device_class: timestamp`, `unknown` sans réveil), `unique_id` `roommindfork_wake_<id_personne>`.
 
 ### Interface avec Energy Priority (`fork/ep_bridge/`)
@@ -63,16 +65,16 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | Sens | Entité | Valeur | Signification |
 |---|---|---|---|
 | RoomMind → EP | `sensor.roommind_<area_id>_energy_priority` | entier 1–100, sans unité | Priorité courante ; **1 = la plus critique**, comme EP. |
-| RoomMind → EP | `binary_sensor.roommind_<area_id>_energy_demand` | on/off | La pièce peut utiliser du surplus maintenant (créneau confort ou fenêtre d'anticipation, et température sous la consigne visée). |
-| RoomMind → EP | `binary_sensor.roommind_<area_id>_energy_active` | on/off | La pièce chauffe réellement. |
+| RoomMind → EP | `binary_sensor.roommind_<area_id>_energy_demand` | on/off | La pièce peut utiliser du surplus maintenant : la consigne confort (chaud ou froid) du créneau en cours ou du prochain créneau n'est pas atteinte. |
+| RoomMind → EP | `binary_sensor.roommind_<area_id>_energy_active` | on/off | La pièce chauffe ou refroidit réellement. |
 | EP → RoomMind | entité « surplus accordé » de la pièce (choisie par l'utilisateur) | on/off | EP réserve la puissance de la pièce. |
 
-- **A12** : par pièce, l'utilisateur règle une priorité de base, une priorité à l'approche et une durée d'approche (minutes). La priorité va de la première vers la seconde à mesure que le prochain créneau confort approche et garde la seconde pendant le créneau. Calcul dans une fonction pure de `fork/logic`.
-- **A13** : un « surplus accordé » permet seulement d'avancer le chauffage vers la consigne confort du prochain créneau, sans la dépasser. Un refus, une entité absente ou `unavailable` ne retarde, ne baisse et ne coupe jamais le confort prévu : RoomMind se comporte alors comme sans EP.
+- **A12** : la priorité d'une pièce dépend de l'écart de température que le modèle RoomMind **prévoit** au début du prochain créneau confort (chaud : consigne − température prévue ; froid : température prévue − consigne ; jamais négatif). Plus l'écart est grand, plus la priorité monte (valeur plus petite), de façon continue et monotone : ni paliers, ni rampe en fonction de l'heure. Réglages par pièce : priorité de base, priorité maximale (valeur ≤ base) et écart qui donne la priorité maximale. Pendant un créneau : écart mesuré à la consigne en cours. Sans prévision fiable : écart actuel ; sans température : priorité de base. Fonction pure dans `fork/logic`.
+- **A13** : pour une pièce couplée à EP : **pendant un créneau confort, le planning gagne toujours**, avec ou sans surplus. Hors créneau, sans surplus accordé (refus, entité absente ou `unavailable`), la pièce reste en éco, hormis le préchauffage ou pré-refroidissement appris pour atteindre le confort à l'heure. Avec surplus accordé : ce préchauffage peut commencer plus tôt et stocker de la chaleur (ou du froid), sans dépasser la consigne confort du prochain créneau. Une pièce non couplée se comporte comme sans EP.
 
 ### Mode invité (`fork/guest/`)
 
-- **A14** : `switch.roommind_guest_mode` (global), liste configurable de pièces « chambre d'amis », un planning invité (`schedule.*`) par pièce, date de fin facultative qui éteint l'interrupteur. Activé : ces pièces ignorent l'absence (présence et occupation) et suivent le planning invité, sans ajustement par réveil. Ordre : consigne manuelle > vacances > invité > présence. Désactivé : la configuration d'origine s'applique, rien n'a été réécrit dans le store amont.
+- **A14** : `switch.roommind_guest_mode` (global), liste configurable de pièces « chambre d'amis », un planning invité (`schedule.*`) par pièce, date de fin facultative qui éteint l'interrupteur. Activé : ces pièces suivent le planning invité, sans ajustement par réveil, ignorent l'absence **et les détecteurs « pièce vide »**. Ordre pour elles : consigne manuelle > invité > vacances > présence. Les autres pièces gardent l'ordre amont et passent en vacances si le mode vacances est actif. Désactivé : la configuration d'origine s'applique, rien n'a été réécrit dans le store amont.
 
 ## Où va quoi
 
@@ -87,23 +89,38 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 
 ## Tests et livraison
 
-- **A16** : chaque règle de comportement (A8–A14) a au moins un test. Cas obligatoires : réveil absent, passé, après la fin du créneau, plusieurs personnes dont une absente, redémarrage après la sonnerie, changement d'heure ; invité avec date de fin ; EP absent, refus, `unavailable` ; fork non configuré = amont. L'heure est figée dans les tests.
+- **A16** : chaque règle de comportement (A8–A14, A23, A24) a au moins un test. Cas obligatoires : réveil absent, passé, hors fenêtre, après la fin du créneau, plusieurs personnes dont une absente, redémarrage après la sonnerie, changement d'heure ; invité avec vacances actives, pièce vide et date de fin ; EP absent, refus, `unavailable`, accord ; chaud et froid ; priorité sans prévision ; fork non configuré = amont. L'heure est figée dans les tests.
 - **A17** : une PR par changement. CI verte obligatoire (pytest avec couverture ≥ 95 %, ruff, mypy, contrôles frontend), `dev/check` en local. Review par un agent d'une autre famille que l'auteur.
-- **A18** : l'amont est fusionné chaque jour par `.github/workflows/fork-sync-upstream.yml` depuis `snazzybean/roommind:main`. Fusion propre **et** tests verts : `main` avance. Conflit ou tests rouges : une PR est ouverte, rien n'est poussé sur `main`. C'est la seule exception à « une PR par changement ».
-- **A19** : releases manuelles par `.github/workflows/fork-release.yml`, tag `v<version amont>-antonin.<n>`. La version suffixée est écrite dans `manifest.json` et `const.VERSION` pendant le build seulement. Installation par HACS en dépôt personnalisé. Les workflows amont inutiles au fork (release, stale, reopen, auto-merge Dependabot) sont désactivés dans les réglages GitHub, pas modifiés.
-- **A20** : bascule pièce par pièce. RoomMind pilote directement l'entité `climate` de la pièce en Full Control avec la sonde de température externe actuelle. Une pièce pilote d'abord ; ses automatisations calendrier sont désactivées (pas supprimées) pendant la validation.
+- **A18** : le fork suit **uniquement les releases publiées** par l'amont (ni `main`, ni pré-release). Un workflow quotidien `.github/workflows/fork-sync-upstream.yml` détecte une nouvelle release et ouvre **toujours** une PR à relire, même sans conflit. Rien n'est poussé directement sur `main` ni fusionné automatiquement. La PR est fusionnée par commit de merge (pas de squash), pour garder l'historique amont.
+- **A19** : releases manuelles par `.github/workflows/fork-release.yml`, tag `v<version amont>-antonin.<n>`. La version suffixée est écrite dans `manifest.json` et `const.VERSION` pendant le build seulement. L'archive est jointe **avant** publication (release non modifiable ensuite). Installation par HACS en dépôt personnalisé. Tous les workflows amont, CI comprise, sont désactivés dans les réglages GitHub, pas modifiés ; la CI du fork est `.github/workflows/fork-ci.yml` (mêmes contrôles).
+- **A20** : bascule pièce par pièce. RoomMind pilote directement l'entité `climate` de la pièce en Full Control avec la sonde de température externe actuelle, **chaud et froid dès le début** (mode Auto, consignes chaud et froid séparées). Une pièce pilote d'abord ; ses automatisations calendrier sont désactivées (pas supprimées) pendant la validation.
 - **A21** : aucune PR, issue ou commentaire vers l'amont sans demande explicite de l'utilisateur.
+- **A23** : les réglages des ajouts (réveil, invité, priorité) se font dans le panneau RoomMind, réservé aux admins.
+- **A24** : réveil, invité et surplus s'appliquent au chaud **et** au froid, avec leurs consignes séparées.
+
+## Prérequis (utilisateur ou orchestrateur)
+
+- Activer les workflows GitHub Actions du fork.
+- Créer un token limité à ce dépôt avec le droit « workflows » (en plus de contenu et PR) et l'enregistrer comme secret Actions, avant la synchronisation amont.
+- Activer les releases non modifiables dans les réglages du dépôt avant la première release.
 
 ## Décisions (ADR)
 
 | ADR | Date | Décision | Raison |
 |---|---|---|---|
 | ADR-001 | 2026-12-08 | Couplage avec EP uniquement par entités HA (A3, A11). | Chaque intégration reste installable seule. |
-| ADR-002 | 2026-12-08 | Priorité solaire par pièce, variable selon le planning (A12). | Servir d'abord la pièce dont le créneau approche. |
+| ADR-002 | 2026-12-08 | Priorité solaire par pièce. Mode de calcul remplacé par ADR-008. | Servir d'abord la pièce qui en a le plus besoin. |
 | ADR-003 | 2026-12-08 | Début du créneau du matin = réveil le plus tôt des présents (A9). | Chauffer quand on se lève. |
 | ADR-004 | 2026-12-08 | Mode invité global avec liste de pièces (A14). | Une chambre d'amis ne dépend pas de la présence du foyer. |
-| ADR-005 | 2026-12-08 | Fork qui suit l'amont : modules séparés, accroches minimales, fusion quotidienne (A1, A4, A18). | Limiter les conflits. |
+| ADR-005 | 2026-12-08 | Fork qui suit l'amont : modules séparés, accroches minimales (A1, A4). Rythme de fusion remplacé par ADR-013. | Limiter les conflits. |
 | ADR-006 | 2026-12-08 | Entité de réveil retenu par personne (A10). | Débogage, accepté par l'utilisateur. |
 | ADR-007 | 2026-12-08 | RoomMind pilote les clims en direct, bascule progressive (A20). | Retour arrière simple. |
+| ADR-008 | 2026-12-09 | Priorité selon l'écart prévu au prochain créneau (A12). | La pièce la plus loin de sa consigne passe devant. |
+| ADR-009 | 2026-12-09 | Sans surplus : éco hors créneau ; le planning gagne pendant le créneau (A13). Remplace « avance seulement ». | Consommer le solaire sans sacrifier le confort. |
+| ADR-010 | 2026-12-09 | Fenêtre du matin par pièce et durée minimale après réveil (A9). | Garder du confort même après un réveil tardif. |
+| ADR-011 | 2026-12-09 | Invité prioritaire sur vacances dans les chambres d'amis (A14). | L'invité est là même si le foyer est parti. |
+| ADR-012 | 2026-12-09 | Chaud et froid dès le début (A20, A24). | Même système été comme hiver. |
+| ADR-013 | 2026-12-09 | Amont : releases publiées seulement, toujours par PR (A18). Remplace la fusion quotidienne de `main`. | Tout code amont est relu avant d'entrer. |
+| ADR-014 | 2026-12-09 | Réglages des ajouts dans le panneau, admins seulement (A23). | Un seul endroit de configuration. |
 
 - **A22** : le code respecte les décisions ci-dessus ; un changement de décision passe par un nouvel ADR.
