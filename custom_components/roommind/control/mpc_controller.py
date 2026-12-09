@@ -1622,6 +1622,8 @@ class MPCController:
         self._device_setpoints = device_setpoints
         self._idle_targets: TargetTemps | None = None
         self._force_off = False
+        # Sensor invalid/stale: the room is in a safe fallback (S18)
+        self._safe_fallback = False
         # Strictest heat / cool target within the MPC guard window (set by _evaluate_mpc)
         self._lead_heat: float | None = None
         self._lead_cool: float | None = None
@@ -2381,6 +2383,7 @@ class MPCController:
         compressor_conflicting_modes: dict[str, frozenset[str]] | None = None,
         compressor_group_modes: dict[str, str] | None = None,
         force_off: bool = False,
+        safe_fallback: bool = False,
     ) -> None:
         """Apply the determined mode with proportional valve control.
 
@@ -2411,6 +2414,7 @@ class MPCController:
         # after backward-compat conversion so legacy callers get a TargetTemps.
         self._idle_targets = targets
         self._force_off = force_off
+        self._safe_fallback = safe_fallback
         self._conflicting_modes = compressor_conflicting_modes or {}
         _group_modes = compressor_group_modes or {}
         self.setback_eids = []
@@ -3062,6 +3066,13 @@ class MPCController:
             # Nothing remembered (reload in the middle of the hold): the current targets become the
             # reference, so that a later reduction is passed on
             _active_targets[eid] = (targets.heat, targets.cool)
+        # fork-hook: H11 — safe fallback: with no usable reading, pass the target on
+        # to a held unit so it does not keep running at the boost setpoint (S18).
+        # The unit stays in its mode; only its setpoint moves. A single-setpoint
+        # heat_cool/auto unit cannot pick a safe side without a reading and is left alone.
+        # Only a sensor-driven fallback triggers this; an unknown reading for another
+        # reason keeps the hold silent as before.
+        no_reading = current_temp is None and self._safe_fallback
         # Only a change that lowers the demand matters: a raised heating target while the unit
         # already heats at full tilt needs no command, and sending the bare target when the room
         # arrives would stop the unit at once (#436).
@@ -3084,7 +3095,7 @@ class MPCController:
             limit = targets.heat if targets.cool is None else min(targets.heat, targets.cool - HOLD_OVERSHOOT_MARGIN)
             cool_overshoot = current_temp is not None and current_temp <= limit
         overshoot = (heat_overshoot or cool_overshoot) and eid not in _overshoot_sent
-        if not (heat_moved or cool_moved or overshoot):
+        if not (heat_moved or cool_moved or overshoot or no_reading):
             await self._async_hold_modulate(eid, state, targets, current_temp)
             return
         # Recorded only once something was passed on, so a change that could not be

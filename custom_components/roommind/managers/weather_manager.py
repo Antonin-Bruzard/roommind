@@ -6,6 +6,7 @@ import logging
 
 from homeassistant.core import HomeAssistant
 
+from ..fork import validate_cloud_coverage, validate_temperature_celsius  # fork-hook: H11
 from ..utils.temp_utils import ha_temp_to_celsius
 
 _LOGGER = logging.getLogger(__name__)
@@ -77,11 +78,23 @@ class WeatherManager:
         return []
 
     def _convert_forecast_temps(self, forecasts: list[dict]) -> list[dict]:
-        """Convert forecast temperatures from HA units to Celsius."""
+        """Convert forecast temperatures from HA units to Celsius.
+
+        fork-hook: H11 — an unusable temperature is dropped so the caller falls
+        back to the current outdoor value (S18).
+        """
         result = []
         for f in forecasts:
             if "temperature" in f:
-                result.append({**f, "temperature": ha_temp_to_celsius(self.hass, f["temperature"])})
+                try:
+                    celsius = ha_temp_to_celsius(self.hass, float(f["temperature"]))
+                except (TypeError, ValueError):
+                    celsius = None
+                validated = validate_temperature_celsius(celsius)
+                if validated.value is not None:
+                    result.append({**f, "temperature": validated.value})
+                else:
+                    result.append({k: v for k, v in f.items() if k != "temperature"})
             else:
                 result.append(f)
         return result
@@ -91,11 +104,9 @@ class WeatherManager:
         """Extract cloud_coverage values from forecast entries.
 
         Returns None if no cloud data is available (clear-sky fallback).
+        fork-hook: H11 — an unusable coverage is treated as missing (S18).
         """
         if not forecast:
             return None
-        series: list[float | None] = []
-        for entry in forecast:
-            cc = entry.get("cloud_coverage")
-            series.append(float(cc) if cc is not None else None)
+        series: list[float | None] = [validate_cloud_coverage(entry.get("cloud_coverage")) for entry in forecast]
         return series if any(v is not None for v in series) else None

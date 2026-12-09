@@ -20,6 +20,7 @@ value that follows, if it lies within the rounding tolerance.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable, Mapping
 from typing import Any
 
@@ -41,10 +42,14 @@ _SAME = 0.01  # float noise between a sent and a reported value
 
 
 def _as_float(value: Any) -> float | None:
+    # fork-hook: H11 — an unusable setpoint is ignored, not adopted (S18)
     try:
-        return float(value) if value is not None else None
+        number = float(value) if value is not None else None
     except (TypeError, ValueError):
         return None
+    if number is None or not math.isfinite(number):
+        return None
+    return number
 
 
 _ANY_ON = "*on"  # turn_on: any mode but off

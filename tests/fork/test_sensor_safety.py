@@ -61,13 +61,26 @@ def _climate_calls(hass) -> list:
     return [call for call in hass.services.async_call.call_args_list if call.args and call.args[0] == "climate"]
 
 
+def _assert_no_heat_or_boost(hass, target: float = 21.0) -> None:
+    """No heating/cooling mode and no setpoint above the room target is sent."""
+    for call in _climate_calls(hass):
+        service, data = call.args[1], call.args[2]
+        if service == "set_hvac_mode":
+            assert data.get("hvac_mode") not in ("heat", "cool", "heat_cool", "auto")
+        elif service == "set_temperature":
+            for attr in ("temperature", "target_temp_low", "target_temp_high"):
+                value = data.get(attr)
+                if value is not None:
+                    assert value <= target, f"boost setpoint {attr}={value} sent in safe fallback"
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "value",
     ["nan", "inf", "-inf", "not_a_number", "90.0", "-40.0"],
     ids=["nan", "inf", "-inf", "text", "too_hot", "too_cold"],
 )
-async def test_invalid_reading_falls_back_without_commands(hass, mock_config_entry, value):
+async def test_invalid_reading_startup_guard_sends_no_command(hass, mock_config_entry, value):
     coordinator = _make_coordinator(hass, mock_config_entry, value, NOW)
     result = await coordinator._async_update_data()
     room = result["rooms"]["living_room_abc12345"]
@@ -75,18 +88,52 @@ async def test_invalid_reading_falls_back_without_commands(hass, mock_config_ent
     assert room["mode"] == MODE_IDLE
     assert room["sensor_status"] == SENSOR_INVALID
     assert room["current_temp"] is None
-    assert _climate_calls(hass) == [], "safe fallback must send no climate command"
+    assert _climate_calls(hass) == [], "startup guard must send no climate command"
 
 
 @pytest.mark.asyncio
 async def test_stale_reading_falls_back_without_commands(hass, mock_config_entry):
-    coordinator = _make_coordinator(hass, mock_config_entry, "18.0", NOW - timedelta(hours=2))
+    coordinator = _make_coordinator(hass, mock_config_entry, "18.0", NOW - timedelta(hours=5))
     result = await coordinator._async_update_data()
     room = result["rooms"]["living_room_abc12345"]
 
     assert room["mode"] == MODE_IDLE
     assert room["sensor_status"] == SENSOR_STALE
-    assert _climate_calls(hass) == []
+    _assert_no_heat_or_boost(hass)
+
+
+@pytest.mark.asyncio
+async def test_invalid_reading_in_established_regime_stops_without_boost(hass, mock_config_entry):
+    """B4: a room already regulating gets a safe shutdown, never a boost command."""
+    coordinator = _make_coordinator(hass, mock_config_entry, "18.0", NOW)
+    first = await coordinator._async_update_data()
+    assert first["rooms"]["living_room_abc12345"]["mode"] == MODE_HEATING
+    hass.services.async_call.reset_mock()
+
+    hass.states.get = MagicMock(side_effect=_states_get("nan", NOW))
+    result = await coordinator._async_update_data()
+    room = result["rooms"]["living_room_abc12345"]
+
+    assert room["mode"] == MODE_IDLE
+    assert room["sensor_status"] == SENSOR_INVALID
+    _assert_no_heat_or_boost(hass)
+
+
+@pytest.mark.asyncio
+async def test_invalid_reading_after_startup_guard_stops_without_boost(hass, mock_config_entry):
+    """B4: past the startup guard an invalid reading is handled like a dropout."""
+    import time as _time
+
+    from custom_components.roommind.const import MAX_SENSOR_STALENESS
+
+    coordinator = _make_coordinator(hass, mock_config_entry, "nan", NOW)
+    coordinator._startup_ts = _time.monotonic() - MAX_SENSOR_STALENESS - 1
+    result = await coordinator._async_update_data()
+    room = result["rooms"]["living_room_abc12345"]
+
+    assert room["mode"] == MODE_IDLE
+    assert room["sensor_status"] == SENSOR_INVALID
+    _assert_no_heat_or_boost(hass)
 
 
 @pytest.mark.asyncio
@@ -263,3 +310,62 @@ def test_manager_still_creates_models_for_discarded_rooms():
     assert manager.get_room_ids() == ["room_good"]
     # The corrupted room is regulated again: a fresh model is created on demand.
     assert manager.get_estimator("room_bad") is not None
+
+
+# ---------------------------------------------------------------------------
+# Corrupted stored thermal data (real stored shape: non-finite -> null)
+# ---------------------------------------------------------------------------
+
+
+def _two_rooms_drop_states():
+    second = {
+        **SAMPLE_ROOM,
+        "area_id": "bedroom_abc12345",
+        "temperature_sensor": "sensor.bedroom_temp",
+        "devices": [{"entity_id": "climate.bedroom", "type": "trv", "role": "auto", "heating_system_type": ""}],
+    }
+    return {"living_room_abc12345": SAMPLE_ROOM, "bedroom_abc12345": second}
+
+
+@pytest.mark.asyncio
+async def test_corrupted_stored_thermal_data_keeps_all_rooms_regulating(hass, mock_config_entry):
+    """B1: nulls (how the store writes non-finite numbers), a wrong shape and text are dropped per room."""
+    from custom_components.roommind.control.thermal_model import ThermalEKF
+
+    good = ThermalEKF().to_dict()
+    thermal = {
+        # Non-finite numbers come back from the store as null.
+        "living_room_abc12345": {"ekf_version": 6, "x": [None, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0]},
+        "bedroom_abc12345": {"ekf_version": 6, "x": [1, 2, 3, 4, 5], "P": [1, 2, 3, 4, 5], "k_window": "nan"},
+        "healthy_room": good,
+    }
+    store = _make_store_mock(_two_rooms_drop_states())
+    store.get_thermal_data.return_value = thermal
+    hass.data = {"roommind": {"store": store}}
+    hass.services.async_call = AsyncMock()
+    hass.states.get = MagicMock(side_effect=_states_get("18.0", NOW))
+
+    coordinator = _create_coordinator(hass, mock_config_entry)
+    result = await coordinator._async_update_data()
+
+    # Every configured room is still processed; the corrupt models were reset.
+    assert set(result["rooms"]) == {"living_room_abc12345", "bedroom_abc12345"}
+    assert "healthy_room" in coordinator._model_manager.get_room_ids()
+    # A fresh estimator is built on demand for the discarded room.
+    assert coordinator._model_manager.get_estimator("living_room_abc12345") is not None
+
+
+def test_load_thermal_model_manager_drops_invalid_rooms():
+    from custom_components.roommind.control.thermal_model import ThermalEKF
+
+    coordinator = object.__new__(
+        __import__("custom_components.roommind.coordinator", fromlist=["RoomMindCoordinator"]).RoomMindCoordinator
+    )
+    data = {
+        "nulls": {"x": [None, 0.5, 1.0, 1.0, 1.0, 1.0, 1.0]},
+        "shape": {"x": [1, 2, 3, 4, 5], "P": [1, 2, 3, 4, 5]},
+        "text": {"x": ["nan", 1, 2, 3, 4, 5, 6]},
+        "good": ThermalEKF().to_dict(),
+    }
+    manager = coordinator._load_thermal_model_manager(data)
+    assert manager.get_room_ids() == ["good"]

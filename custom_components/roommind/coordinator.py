@@ -94,8 +94,15 @@ from .control.mpc_controller import (
 )
 from .control.residual_heat import compute_residual_heat, mean_rebound, residual_tau
 from .control.solar import compute_q_solar_norm
-from .control.thermal_model import RoomModelManager
-from .fork import validate_temperature_celsius
+from .control.thermal_model import RoomModelManager, ThermalEKF
+from .fork import (  # fork-hook: H11
+    DEFAULT_MAX_AGE_SECONDS,
+    contains_non_finite,
+    sanitize_thermal_data,
+    thermal_entry_is_valid,
+    validate_cloud_coverage,
+    validate_temperature_celsius,
+)
 from .managers.ac_coil_dry_manager import AcCoilDryManager, CoilDryRoomResult
 from .managers.ac_dry_manager import AcDryManager, AcDryRoomResult, dry_stop_temp
 from .managers.air_quality_manager import AirQualityTracker, VentilationController
@@ -159,7 +166,7 @@ from .utils.schedule_utils import (
     resolve_schedule_index,
     set_band_sides,
 )
-from .utils.sensor_utils import read_sensor_reading, read_sensor_value
+from .utils.sensor_utils import read_sensor_reading, read_sensor_value  # fork-hook: H11
 from .utils.temp_utils import celsius_delta_to_ha, celsius_to_ha_temp, ha_temp_to_celsius, ha_temp_unit_str
 
 _LOGGER = logging.getLogger(__name__)
@@ -481,11 +488,15 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         # Read outdoor sensors from global settings
         settings = store.get_settings()
         outdoor_sensor_id = settings.get("outdoor_temp_sensor")
-        raw_outdoor = read_sensor_value(self.hass, outdoor_sensor_id, "global", "outdoor temperature")
+        # fork-hook: H11 — validation des capteurs (S18)
+        # No freshness for the outdoor sensor (only the room temperature is aged).
+        outdoor_reading = read_sensor_reading(self.hass, outdoor_sensor_id, "global", "outdoor temperature")
+        if outdoor_reading.reason is not None:
+            _LOGGER.debug("Outdoor temperature rejected (%s)", outdoor_reading.reason)
+        raw_outdoor = outdoor_reading.value
         converted_outdoor = (
             ha_temp_to_celsius(self.hass, raw_outdoor, entity_id=outdoor_sensor_id) if raw_outdoor is not None else None
         )
-        # fork-hook: H11 — validation des capteurs (S18)
         self.outdoor_temp = validate_temperature_celsius(converted_outdoor).value
         self.outdoor_humidity = read_sensor_value(
             self.hass, settings.get("outdoor_humidity_sensor"), "global", "outdoor humidity"
@@ -506,7 +517,8 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         if not self._model_loaded:
             thermal_data = store.get_thermal_data()
             if thermal_data:
-                self._model_manager = RoomModelManager.from_dict(thermal_data)
+                # fork-hook: H11 — per-room validation of learned data (S18)
+                self._model_manager = self._load_thermal_model_manager(thermal_data)
                 self._ekf_training._model_manager = self._model_manager
                 self._cover_orchestrator._model_manager = self._model_manager
             self._valve_manager.load_actuation_data(settings.get("valve_last_actuation", {}))
@@ -541,7 +553,8 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         if weather_entity:
             ws = self.hass.states.get(weather_entity)
             if ws:
-                cloud_coverage = ws.attributes.get("cloud_coverage")
+                # fork-hook: H11 — validation des capteurs (S18)
+                cloud_coverage = validate_cloud_coverage(ws.attributes.get("cloud_coverage"))
         self._current_q_solar = compute_q_solar_norm(
             self.hass.config.latitude,
             self.hass.config.longitude,
@@ -681,7 +694,13 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         if self._thermal_save_count >= THERMAL_SAVE_CYCLES:
             self._thermal_save_count = 0
             self._note_confidence_days(room_states)
-            await store.async_save_thermal_data(self._model_manager.to_dict())
+            # fork-hook: H11 — never persist a non-finite learned value (S18)
+            thermal_payload, dropped_models = sanitize_thermal_data(self._model_manager.to_dict())
+            if dropped_models:
+                for dropped_area in dropped_models:
+                    self._model_manager.remove_room(dropped_area)
+                _LOGGER.warning("Discarded invalid learned data for %d room(s)", len(dropped_models))
+            await store.async_save_thermal_data(thermal_payload)
 
         # Rotate history periodically
         self._history_rotate_count += 1
@@ -761,7 +780,10 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         has_external_sensor = bool(temp_sensor_id)
 
         # fork-hook: H11 — validation des capteurs (S18)
-        reading = read_sensor_reading(self.hass, temp_sensor_id, area_id, "temperature")
+        # Freshness applies to the room temperature only (default 4 h in the fork module).
+        reading = read_sensor_reading(
+            self.hass, temp_sensor_id, area_id, "temperature", max_age_seconds=DEFAULT_MAX_AGE_SECONDS
+        )
         raw_temp = reading.value
         sensor_reason = reading.reason
         current_temp = (
@@ -790,6 +812,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         elif sensor_reason is not None:
             # An unusable reading is not masked by an older cached value: the
             # room stays in safe fallback until a valid reading comes back.
+            # fork-hook: H11 — an unusable reading is not masked by the cache (S18)
             self._last_valid_temps.pop(area_id, None)
         elif area_id in self._last_valid_temps:
             cached_temp, cached_ts = self._last_valid_temps[area_id]
@@ -887,6 +910,32 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             notification_id=OUTDOOR_UNAVAILABLE_NOTIFICATION_ID,
         )
         self._outdoor_warning_sent = True
+
+    def _load_thermal_model_manager(self, thermal_data: dict) -> RoomModelManager:
+        """Build the thermal models, discarding a room whose stored data is unusable.
+
+        fork-hook: H11 — validates each stored room on its own (S18). A stored
+        file can hold ``null`` where a number was expected (a non-finite value
+        serialised by the store), a wrong shape, or text. Building and checking
+        each room separately keeps the other rooms regulating.
+        """
+        clean: dict = {}
+        dropped: list[str] = []
+        for area_id, entry in thermal_data.items():
+            if not thermal_entry_is_valid(entry):
+                dropped.append(area_id)
+                continue
+            try:
+                estimator = ThermalEKF.from_dict(entry)
+                if contains_non_finite(estimator.to_dict()):
+                    raise ValueError("non-finite learned value")
+            except Exception:  # noqa: BLE001
+                dropped.append(area_id)
+                continue
+            clean[area_id] = entry
+        if dropped:
+            _LOGGER.warning("Discarded invalid stored thermal data for %d room(s)", len(dropped))
+        return RoomModelManager.from_dict(clean)
 
     async def _evaluate_mold_risk(
         self,
@@ -1064,6 +1113,9 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             step = float(step) if step is not None else None
         except (TypeError, ValueError):
             step = None
+        # fork-hook: H11 — reject a non-finite device step (S18)
+        if step is not None and not math.isfinite(step):
+            step = None
         if step and step > 0:
             return step / 2, step / 2
         default = 1.0 if ha_temp_unit_str(self.hass) == "°F" else 0.5
@@ -1090,6 +1142,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                 "current_temp": current_temp,
                 "current_temp_raw": current_temp_raw,
                 "current_humidity": current_humidity,
+                # fork-hook: H11 — expose the safe-fallback reason (S18)
                 **({"sensor_status": sensor_reason} if sensor_reason else {}),
                 "target_temp": None,
                 "heat_target": None,
@@ -1437,15 +1490,16 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             )
 
         # Read device temperature limits for dynamic boost targets
+        # fork-hook: H11 — validation des valeurs lues sur l'appareil (S18)
         trv_max_temps: list[float] = []
         # The highest proportional heating setpoint each device actually gets (#396), for the display (#507)
         trv_caps: list[float] = []
         for eid in get_trv_eids(room.get("devices", [])):
             st = self.hass.states.get(eid)
-            if st and st.attributes.get("max_temp") is not None:
-                trv_max_temps.append(ha_temp_to_celsius(self.hass, st.attributes["max_temp"]))
-            if (cap := boost_cap_ha(self.hass, st)) is not None:
-                trv_caps.append(ha_temp_to_celsius(self.hass, cap))
+            if st and (max_temp := self._validated_celsius(st.attributes.get("max_temp"))) is not None:
+                trv_max_temps.append(max_temp)
+            if (cap := self._validated_celsius(boost_cap_ha(self.hass, st))) is not None:
+                trv_caps.append(cap)
         device_max_temp = min(trv_max_temps) if trv_max_temps else None
 
         ac_min_temps: list[float] = []
@@ -1454,12 +1508,12 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         for eid in get_ac_eids(room.get("devices", [])):
             st = self.hass.states.get(eid)
             if st:
-                if st.attributes.get("min_temp") is not None:
-                    ac_min_temps.append(ha_temp_to_celsius(self.hass, st.attributes["min_temp"]))
-                if st.attributes.get("max_temp") is not None:
-                    ac_max_temps.append(ha_temp_to_celsius(self.hass, st.attributes["max_temp"]))
-            if (cap := boost_cap_ha(self.hass, st)) is not None:
-                ac_caps.append(ha_temp_to_celsius(self.hass, cap))
+                if (min_temp := self._validated_celsius(st.attributes.get("min_temp"))) is not None:
+                    ac_min_temps.append(min_temp)
+                if (max_temp := self._validated_celsius(st.attributes.get("max_temp"))) is not None:
+                    ac_max_temps.append(max_temp)
+            if (cap := self._validated_celsius(boost_cap_ha(self.hass, st))) is not None:
+                ac_caps.append(cap)
         device_min_temp = max(ac_min_temps) if ac_min_temps else None
         ac_device_max_temp = min(ac_max_temps) if ac_max_temps else None
 
@@ -1771,6 +1825,8 @@ class RoomMindCoordinator(DataUpdateCoordinator):
                     compressor_conflicting_modes=compressor_conflicting_modes or None,
                     compressor_group_modes=compressor_group_modes or None,
                     force_off=force_off,
+                    # fork-hook: H11 — sensor-driven safe fallback (S18)
+                    safe_fallback=sensor_reason is not None,
                 )
             except Exception:  # noqa: BLE001
                 _LOGGER.warning(
@@ -2164,6 +2220,11 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         # cooling, so training that window as idle would drift alpha (spec 9.3).
         learning_disabled = settings.get("learning_disabled_rooms", [])
         learning_active = area_id not in learning_disabled
+        # fork-hook: H11 — the EKF never receives a non-finite value (S18)
+        q_solar_value = self._current_q_solar if room_solar is None else room_solar.q_effective
+        training_inputs_finite = all(
+            math.isfinite(v) for v in (ekf_pf, q_residual_training, q_occupancy, q_solar_value)
+        ) and (shading_factor is None or math.isfinite(shading_factor))
         if (
             learning_active
             and not coil_dry_skip_training
@@ -2173,6 +2234,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             and math.isfinite(current_temp_raw)
             and self.outdoor_temp_effective is not None
             and math.isfinite(self.outdoor_temp_effective)
+            and training_inputs_finite
         ):
             can_heat, can_cool = get_can_heat_cool(room, acs_can_heat=check_acs_can_heat(self.hass, room))
             self._ekf_training.process(
@@ -2355,6 +2417,7 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             "current_temp": current_temp,
             "current_temp_raw": current_temp_raw,
             "current_humidity": current_humidity,
+            # fork-hook: H11 — expose the safe-fallback reason (S18)
             **({"sensor_status": sensor_reason} if sensor_reason else {}),
             "target_temp": target_temp,
             "heat_target": targets.heat,
@@ -2542,6 +2605,19 @@ class RoomMindCoordinator(DataUpdateCoordinator):
 
         return None
 
+    def _validated_celsius(self, raw: Any) -> float | None:
+        """Convert a device-reported temperature to Celsius and validate it.
+
+        fork-hook: H11 — rejects non-finite or implausible device values (S18).
+        """
+        if raw is None:
+            return None
+        try:
+            celsius = ha_temp_to_celsius(self.hass, float(raw))
+        except (TypeError, ValueError):
+            return None
+        return validate_temperature_celsius(celsius).value
+
     def _observe_head_offsets(self, room: dict, room_temp: float | None) -> None:
         """Feed each AC's own reading against a fresh room reading into the offset tracker."""
         now = time.time()
@@ -2550,25 +2626,25 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             if state is None or state.state in ("unavailable", "unknown"):
                 self._head_offsets.observe(eid, None, None, None, now)
                 continue
-            raw = state.attributes.get("current_temperature")
-            try:
-                device_temp = ha_temp_to_celsius(self.hass, float(raw)) if raw is not None else None
-            except (TypeError, ValueError):
-                device_temp = None
+            # fork-hook: H11 — validation des valeurs lues sur l'appareil (S18)
+            device_temp = self._validated_celsius(state.attributes.get("current_temperature"))
             # Only a unit that is on: the idle offset is used for the setback, where the unit stays
             # on, and some integrations stop updating current_temperature while the unit is off
             action = state.attributes.get("hvac_action") if state.state in _HEAD_OFFSET_HVAC_MODES else None
             self._head_offsets.observe(eid, action, device_temp, room_temp, now)
 
     def _read_device_temp(self, room: dict) -> float | None:
-        """Read current_temperature from the first thermostat or AC entity."""
+        """Read current_temperature from the first device that reports a usable value.
+
+        fork-hook: H11 — an invalid reading is skipped, not returned (S18, m1).
+        """
         for entity_id in get_all_entity_ids(room.get("devices", [])):
             state = self.hass.states.get(entity_id)
-            if state and state.attributes.get("current_temperature") is not None:
-                try:
-                    return float(state.attributes["current_temperature"])
-                except (ValueError, TypeError):
-                    continue
+            if state is None:
+                continue
+            celsius = self._validated_celsius(state.attributes.get("current_temperature"))
+            if celsius is not None:
+                return celsius_to_ha_temp(self.hass, celsius)
         return None
 
     def _observe_device_action(self, room: dict, entity_ids: Iterable[str] | None = None) -> tuple[str | None, float]:

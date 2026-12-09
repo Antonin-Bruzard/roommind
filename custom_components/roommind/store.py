@@ -24,7 +24,7 @@ from .const import (
     DOMAIN,
     OVERRIDE_DURATION_SCHEDULE,
 )
-from .fork import sanitize_thermal_data
+from .fork import sanitize_thermal_data  # fork-hook: H11
 from .utils.device_utils import (
     devices_to_legacy,
     ensure_room_has_devices,
