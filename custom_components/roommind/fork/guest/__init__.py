@@ -31,7 +31,13 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from homeassistant.util import dt as dt_util
 
 from ...const import DOMAIN
-from ..store import FORK_DATA_KEY, SIGNAL_FORK_UPDATED, SIGNAL_GUEST_UPDATED, ForkStore
+from ..store import (
+    FORK_DATA_KEY,
+    PENDING_ENTITIES_KEY,
+    SIGNAL_FORK_UPDATED,
+    SIGNAL_GUEST_UPDATED,
+    ForkStore,
+)
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -105,13 +111,19 @@ async def async_reconcile_entities(hass: HomeAssistant) -> None:
     if store is None:
         return
     registry = er.async_get(hass)
+    pending: set[str] = hass.data.setdefault(DOMAIN, {}).setdefault(PENDING_ENTITIES_KEY, set())
+    existing = registry.async_get_entity_id("switch", DOMAIN, GUEST_MODE_UNIQUE_ID)
+    if existing is not None:
+        pending.discard(GUEST_MODE_UNIQUE_ID)
     if not store.is_configured():
-        if registry.async_get(GUEST_MODE_ENTITY_ID) is not None:
-            registry.async_remove(GUEST_MODE_ENTITY_ID)
+        if existing is not None:
+            registry.async_remove(existing)
+        pending.discard(GUEST_MODE_UNIQUE_ID)
         return
     add_entities = hass.data.get(DOMAIN, {}).get("fork_entity_callbacks", {}).get("switch")
-    if add_entities is None or registry.async_get(GUEST_MODE_ENTITY_ID) is not None:
+    if add_entities is None or existing is not None or GUEST_MODE_UNIQUE_ID in pending:
         return
+    pending.add(GUEST_MODE_UNIQUE_ID)
     coordinator = hass.data.get(DOMAIN, {}).get("coordinator")
     add_entities([RoomMindGuestModeSwitch(coordinator, store)])
 

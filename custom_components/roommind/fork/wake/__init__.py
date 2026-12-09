@@ -32,7 +32,7 @@ from ..logic.wake import (
     wake_matches_blocks,
     wake_window_minutes,
 )
-from ..store import SIGNAL_FORK_UPDATED
+from ..store import PENDING_ENTITIES_KEY, SIGNAL_FORK_UPDATED
 from ..websocket import get_fork_store
 
 if TYPE_CHECKING:
@@ -130,32 +130,51 @@ def _wake_persons(store: ForkStore) -> list[str]:
     return persons
 
 
-def _wake_entity_id(person_entity: str) -> str:
-    return f"sensor.roommind_wake_{person_entity.split('.', 1)[1]}"
+#: Prefixe des unique_id des capteurs de reveil (A7, A10).
+WAKE_UNIQUE_ID_PREFIX = "roommindfork_wake_"
+
+
+def _wake_unique_id(person_entity: str) -> str:
+    return f"{WAKE_UNIQUE_ID_PREFIX}{person_entity.split('.', 1)[1]}"
 
 
 async def async_reconcile_entities(hass: HomeAssistant) -> None:
     """Aligne les capteurs de reveil sur la configuration (config/set).
 
-    Ajoute les personnes nouvelles via le callback H5 garde par la facade et
-    retire du registre les capteurs des personnes disparues, sans recharger
-    l'integration.
+    L'existence et le retrait se font par ``unique_id`` : une entite renommee
+    par l'utilisateur est conservee. Ajoute les personnes nouvelles via le
+    callback H5 garde par la facade et retire du registre les capteurs des
+    personnes disparues, sans recharger l'integration.
     """
     store = get_fork_store(hass)
     if store is None:
         return
-    desired = {_wake_entity_id(person): person for person in _wake_persons(store)}
+    desired = {_wake_unique_id(person): person for person in _wake_persons(store)}
     registry = er.async_get(hass)
+    pending: set[str] = hass.data.setdefault(DOMAIN, {}).setdefault(PENDING_ENTITIES_KEY, set())
+    for unique_id in list(pending):
+        if registry.async_get_entity_id("sensor", DOMAIN, unique_id) is not None:
+            pending.discard(unique_id)
     for entry in list(registry.entities.values()):
-        unique_id = entry.unique_id or ""
-        if unique_id.startswith("roommindfork_wake_") and entry.entity_id not in desired:
+        if (
+            entry.domain == "sensor"
+            and entry.platform == DOMAIN
+            and (entry.unique_id or "").startswith(WAKE_UNIQUE_ID_PREFIX)
+            and entry.unique_id not in desired
+        ):
             registry.async_remove(entry.entity_id)
+            pending.discard(entry.unique_id or "")
     add_entities = hass.data.get(DOMAIN, {}).get("fork_entity_callbacks", {}).get("sensor")
     if add_entities is None:
         return
-    missing = [person for entity_id, person in desired.items() if registry.async_get(entity_id) is None]
+    missing = [
+        person
+        for unique_id, person in desired.items()
+        if unique_id not in pending and registry.async_get_entity_id("sensor", DOMAIN, unique_id) is None
+    ]
     if not missing:
         return
+    pending.update(_wake_unique_id(person) for person in missing)
     coordinator = hass.data.get(DOMAIN, {}).get("coordinator")
     add_entities([RoomMindWakeSensor(hass, coordinator, person) for person in missing])
 

@@ -144,7 +144,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> Callable
             domain_data[FORK_DATA_KEY] = store
     except Exception:  # noqa: BLE001 - a broken fork file must not break RoomMind
         _log_fork_failure("Fork configuration unavailable; RoomMind runs with upstream behaviour")
+        from .store import PENDING_ENTITIES_KEY
+
         domain_data.pop(FORK_DATA_KEY, None)
+        domain_data.pop(ENTITY_CALLBACKS_KEY, None)
+        domain_data.pop(PENDING_ENTITIES_KEY, None)
 
     if not domain_data.get("fork_ws_registered"):
         try:
@@ -169,7 +173,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> Callable
                 unload()
             except Exception:  # noqa: BLE001 - unload is best effort
                 _LOGGER.debug("Fork subsystem unload failed", exc_info=True)
+        from .store import PENDING_ENTITIES_KEY
+
         domain_data.pop(FORK_DATA_KEY, None)
+        domain_data.pop(ENTITY_CALLBACKS_KEY, None)
+        domain_data.pop(PENDING_ENTITIES_KEY, None)
 
     return _unload
 
