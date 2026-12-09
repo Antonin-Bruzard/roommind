@@ -58,6 +58,8 @@ function makeHass(opts: {
       if (opts.config === "refuse" || !opts.config) throw { code: "unauthorized" };
       return structuredClone(opts.config);
     }
+    if (msg.type === "roommind/rooms/list")
+      return { rooms: { piece_exemple: {}, piece_invites: {} } };
     return null;
   });
   const callService = vi.fn(async () => undefined);
@@ -280,6 +282,20 @@ describe("wake card", () => {
       new CustomEvent("toggle-changed", { detail: false }),
     );
     await vi.advanceTimersByTimeAsync(10);
+    await el.updateComplete;
+    // a confirmation comes first; cancelling keeps the configuration
+    expect(calls.some((c) => c.type === "roommind/fork/config/set")).toBe(false);
+    const dialog = el.shadowRoot!.querySelector("rs-confirm-dialog")!;
+    dialog.dispatchEvent(new CustomEvent("cancel"));
+    await el.updateComplete;
+    expect(el.shadowRoot!.querySelector("rs-confirm-dialog")).toBeNull();
+    expect(el.shadowRoot!.querySelector(".body")).not.toBeNull();
+    el.shadowRoot!.querySelector("rs-list-row")!.dispatchEvent(
+      new CustomEvent("toggle-changed", { detail: false }),
+    );
+    await el.updateComplete;
+    el.shadowRoot!.querySelector("rs-confirm-dialog")!.dispatchEvent(new CustomEvent("confirm"));
+    await vi.advanceTimersByTimeAsync(10);
     const set = calls.find((c) => c.type === "roommind/fork/config/set")!;
     expect((set.config as { rooms: object }).rooms).toEqual({});
     expect(el.shadowRoot!.querySelector(".body")).toBeNull();
@@ -330,6 +346,19 @@ describe("guest settings", () => {
     const el = await mount<RsForkGuestSettings>("rs-fork-guest-settings", { hass });
     expect(el.shadowRoot!.querySelector("ha-card")).toBeNull();
     expect(callWS).not.toHaveBeenCalled();
+  });
+
+  test("room picker only offers RoomMind rooms", async () => {
+    const { hass } = makeHass({ admin: true, config: CONFIG, states: baseStates() });
+    (hass as unknown as { areas: object }).areas = {
+      piece_exemple: { area_id: "piece_exemple", name: "A" },
+      piece_invites: { area_id: "piece_invites", name: "B" },
+      jardin: { area_id: "jardin", name: "Jardin" },
+    };
+    const el = await mount<RsForkGuestSettings>("rs-fork-guest-settings", { hass });
+    const excluded = (el as unknown as { _excludedAreas(): string[] })._excludedAreas();
+    expect(excluded).toContain("jardin");
+    expect(excluded).not.toContain("piece_exemple");
   });
 
   test("admin: switch, rooms, end date; switch calls the HA service", async () => {

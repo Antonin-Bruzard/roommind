@@ -65,5 +65,8 @@
   "fork.guest.err.save": "Les réglages du mode invité n’ont pas pu être enregistrés.",
   "fork.guest.warn.banner": "Un planning invité est introuvable",
   "fork.guest.warn.banner_hint": "La pièce garde son planning habituel.",
-  "fork.guest.warn.schedule_missing": "Planning introuvable — choisissez-en un autre."
+  "fork.guest.warn.schedule_missing": "Planning introuvable — choisissez-en un autre.",
+  "fork.wake.off_title": "Désactiver le réveil ?",
+  "fork.wake.off_body": "Cela supprime la configuration du réveil de cette pièce (personnes, sources, fenêtre et durée minimale).",
+  "fork.wake.off_confirm": "Supprimer la configuration"
 }

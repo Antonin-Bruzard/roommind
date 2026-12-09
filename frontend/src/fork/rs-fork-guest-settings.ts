@@ -24,6 +24,7 @@ export class RsForkGuestSettings extends LitElement {
   @state() private _dirty = false;
   @state() private _saveFailed = false;
   private _config: ForkConfig | null = null;
+  private _roomMindAreas: Set<string> | null = null;
   private _requested = false;
   private _timer?: ReturnType<typeof setTimeout>;
 
@@ -49,6 +50,14 @@ export class RsForkGuestSettings extends LitElement {
     const config = await loadForkConfig(this.hass, true);
     if (!config) return;
     this._config = config;
+    try {
+      const res = await this.hass.callWS<{ rooms?: Record<string, unknown> }>({
+        type: "roommind/rooms/list",
+      });
+      this._roomMindAreas = new Set(Object.keys(res?.rooms ?? {}));
+    } catch {
+      this._roomMindAreas = null;
+    }
     const g = config.guest;
     this._rooms = g.guest_rooms.map((area_id) => ({
       area_id,
@@ -85,6 +94,14 @@ export class RsForkGuestSettings extends LitElement {
     const result = await saveForkSection(this.hass, "guest", toPayload(this._rooms, this._end));
     this._config = result.ok ? result.config : this._config;
     this._saveFailed = !result.ok;
+  }
+
+  private _excludedAreas(): string[] {
+    const picked = this._rooms.map((r) => r.area_id).filter(Boolean);
+    const known = this._roomMindAreas;
+    if (!known) return picked;
+    const others = Object.keys(this.hass.areas ?? {}).filter((id) => !known.has(id));
+    return [...picked, ...others];
   }
 
   private _toggle(e: CustomEvent<boolean>): void {
@@ -260,7 +277,7 @@ export class RsForkGuestSettings extends LitElement {
                 class=${err?.room ? "bad" : ""}
                 .hass=${this.hass}
                 .label=${this._t("fork.guest.room_label")}
-                .excludeAreas=${this._rooms.map((r) => r.area_id).filter(Boolean)}
+                .excludeAreas=${this._excludedAreas()}
                 @value-changed=${(e: CustomEvent) => patch({ area_id: (e.detail?.value as string) ?? "" })}
               ></ha-area-picker>
               ${err?.room ? html`<p class="msg error"><ha-icon icon="mdi:alert" aria-hidden="true"></ha-icon>${this._t("fork.guest.err.no_room")}</p>` : nothing}`

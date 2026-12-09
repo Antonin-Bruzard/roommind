@@ -4,6 +4,7 @@ import type { HomeAssistant } from "../types";
 import { tokens } from "../styles/tokens";
 import "../components/shared/rs-list-row";
 import "../components/shared/rs-stepper";
+import "../components/shared/rs-confirm-dialog";
 import {
   DEFAULT_WAKE_ROOM,
   isAdmin,
@@ -33,6 +34,7 @@ export class RsForkWakeCard extends LitElement {
   @state() private _config: ForkConfig | null = null;
   @state() private _room: ForkWakeRoom = structuredClone(DEFAULT_WAKE_ROOM);
   @state() private _enabled = true;
+  @state() private _confirmOff = false;
   @state() private _dirty = false;
   @state() private _addingPerson = false;
   @state() private _saveFailed = false;
@@ -110,7 +112,22 @@ export class RsForkWakeCard extends LitElement {
   }
 
   private async _toggle(e: CustomEvent<boolean>): Promise<void> {
-    this._enabled = e.detail;
+    if (!e.detail && this._config?.wake.rooms[this.roomId]) {
+      // The room has a saved configuration: ask before deleting it.
+      this._confirmOff = true;
+      (e.target as { checked?: boolean }).checked = true;
+      return;
+    }
+    await this._applyToggle(e.detail);
+  }
+
+  private async _confirmDisable(): Promise<void> {
+    this._confirmOff = false;
+    await this._applyToggle(false);
+  }
+
+  private async _applyToggle(enabled: boolean): Promise<void> {
+    this._enabled = enabled;
     if (this._timer) clearTimeout(this._timer);
     this._timer = undefined;
     if (!this._config) return;
@@ -160,6 +177,19 @@ export class RsForkWakeCard extends LitElement {
         @toggle-changed=${this._toggle}
       ></rs-list-row>
       ${this._enabled ? html`<div class="body">${this._renderBody(showErrors, errors)}</div>` : nothing}
+      ${
+        this._confirmOff
+          ? html`<rs-confirm-dialog
+              open
+              icon="mdi:alarm-off"
+              .heading=${this._t("fork.wake.off_title")}
+              .message=${this._t("fork.wake.off_body")}
+              .confirmLabel=${this._t("fork.wake.off_confirm")}
+              @cancel=${() => (this._confirmOff = false)}
+              @confirm=${() => void this._confirmDisable()}
+            ></rs-confirm-dialog>`
+          : nothing
+      }
     </ha-card>`;
   }
 
