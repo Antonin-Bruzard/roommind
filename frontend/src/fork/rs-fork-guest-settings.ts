@@ -1,5 +1,5 @@
 import { LitElement, html, nothing } from "lit";
-import { customElement, property, state } from "lit/decorators.js";
+import { property, state } from "lit/decorators.js";
 import type { HomeAssistant } from "../types";
 import { tokens } from "../styles/tokens";
 import "../components/shared/rs-list-row";
@@ -15,7 +15,6 @@ const MAX_ROOMS = 100;
  * "Guest mode" settings (admins only): the switch, the guest rooms with their guest schedule
  * and the optional end date (inclusive). Saves by itself once valid.
  */
-@customElement("rs-fork-guest-settings")
 export class RsForkGuestSettings extends LitElement {
   @property({ attribute: false }) public hass!: HomeAssistant;
   @state() private _loaded = false;
@@ -124,7 +123,7 @@ export class RsForkGuestSettings extends LitElement {
           switch
           wrap
           .heading=${this._t("fork.guest.title")}
-          .secondary=${this._t(hasRooms ? "fork.guest.switch_hint" : "fork.guest.switch_disabled_hint")}
+          .secondary=${this._t(!hasRooms ? "fork.guest.switch_disabled_hint" : sw ? "fork.guest.switch_hint" : "fork.guest.pending")}
           .checked=${on}
           .disabled=${!sw || !hasRooms}
           @toggle-changed=${this._toggle}
@@ -276,6 +275,7 @@ export class RsForkGuestSettings extends LitElement {
           ? html`<ha-area-picker
                 class=${err?.room ? "bad" : ""}
                 .hass=${this.hass}
+                .noAdd=${true}
                 .label=${this._t("fork.guest.room_label")}
                 .excludeAreas=${this._excludedAreas()}
                 @value-changed=${(e: CustomEvent) => patch({ area_id: (e.detail?.value as string) ?? "" })}
@@ -310,3 +310,7 @@ export class RsForkGuestSettings extends LitElement {
     </section>`;
   }
 }
+
+// The panel and the dashboard card bundles each carry this element: the first one loaded wins.
+if (!customElements.get("rs-fork-guest-settings"))
+  customElements.define("rs-fork-guest-settings", RsForkGuestSettings);

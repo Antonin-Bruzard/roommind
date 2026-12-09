@@ -68,5 +68,8 @@
   "fork.guest.warn.schedule_missing": "Planning introuvable — choisissez-en un autre.",
   "fork.wake.off_title": "Désactiver le réveil ?",
   "fork.wake.off_body": "Cela supprime la configuration du réveil de cette pièce (personnes, sources, fenêtre et durée minimale).",
-  "fork.wake.off_confirm": "Supprimer la configuration"
+  "fork.wake.off_confirm": "Supprimer la configuration",
+  "fork.wake.pending": "Enregistré, actif dans quelques secondes.",
+  "fork.wake.preview.active_hint": "Le créneau confort du matin démarre à {time}.",
+  "fork.guest.pending": "Enregistré, actif dans quelques secondes."
 }
