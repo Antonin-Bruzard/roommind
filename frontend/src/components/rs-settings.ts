@@ -580,6 +580,8 @@ export class RsSettings extends LitElement {
           .controlMode=${this._controlMode}
           @setting-changed=${this._onSettingChanged}
         ></rs-settings-learning>`;
+      case "guest": // fork-hook: H12
+        return html`<rs-fork-guest-settings .hass=${this.hass}></rs-fork-guest-settings>`;
       case "reset":
         return html`<rs-settings-reset
           .hass=${this.hass}
@@ -798,6 +800,8 @@ export class RsSettings extends LitElement {
               : "settings.summary.notify";
         return { text: localize(key, l, { count: count(n) }), on: true };
       }
+      case "guest": // fork-hook: H12
+        return { text: "", on: this.hass.states["switch.roommind_guest_mode"]?.state === "on" };
       case "reset":
         return { text: localize("settings.summary.reset", l) };
     }

@@ -1,0 +1,51 @@
+/** Reads of the fork's entities (`sensor.roommind_wake_<person>`, the guest switch). */
+import type { HomeAssistant } from "../types";
+import { GUEST_SWITCH } from "./config";
+
+export function wakeSensorId(personEntity: string): string {
+  return `sensor.roommind_wake_${personEntity.replace(/^person\./, "")}`;
+}
+
+export function personName(hass: HomeAssistant, entity: string): string {
+  const name = hass.states?.[entity]?.attributes?.friendly_name;
+  return typeof name === "string" && name ? name : entity;
+}
+
+/** ISO text of an entity state when it is a usable timestamp, else `null`. */
+export function timestampState(hass: HomeAssistant, entity: string): string | null {
+  const state = hass.states?.[entity]?.state;
+  if (!state || state === "unknown" || state === "unavailable") return null;
+  return Number.isNaN(new Date(state).getTime()) ? null : state;
+}
+
+export interface RetainedWake {
+  time: string;
+  person: string;
+}
+
+/** The earliest retained wake-up among the given people (A10). */
+export function earliestWake(hass: HomeAssistant, persons: string[]): RetainedWake | null {
+  let best: RetainedWake | null = null;
+  for (const person of persons) {
+    const time = timestampState(hass, wakeSensorId(person));
+    if (time && (!best || new Date(time) < new Date(best.time))) best = { time, person };
+  }
+  return best;
+}
+
+export function guestModeOn(hass: HomeAssistant): boolean {
+  return hass.states?.[GUEST_SWITCH]?.state === "on";
+}
+
+/** Optional switch attributes every user can read: guest rooms and the end date. */
+export function guestSwitchAttributes(hass: HomeAssistant): {
+  rooms: string[] | null;
+  endDate: string | null;
+} {
+  const attrs = hass.states?.[GUEST_SWITCH]?.attributes ?? {};
+  const rooms = Array.isArray(attrs.guest_rooms)
+    ? attrs.guest_rooms.filter((r): r is string => typeof r === "string")
+    : null;
+  const end = typeof attrs.end_date === "string" ? attrs.end_date : null;
+  return { rooms, endDate: end };
+}
