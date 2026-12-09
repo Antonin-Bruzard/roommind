@@ -9,11 +9,13 @@ contiennent aucune donnee personnelle (S9).
 from __future__ import annotations
 
 import logging
+from datetime import date
 from typing import TYPE_CHECKING, cast
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.helpers import area_registry as ar
+from homeassistant.util import dt as dt_util
 
 from ..const import DOMAIN
 from .store import FORK_DATA_KEY, SECTION_GUEST, SECTION_WAKE, ForkStore, validate_section
@@ -70,6 +72,9 @@ def _validate_guest_references(hass: HomeAssistant, config: dict) -> None:
     for area_id in config["guest_rooms"]:
         if not _area_exists(hass, area_id) or not _is_roommind_room(hass, area_id):
             raise vol.Invalid("unknown room")
+    end_date = config.get("end_date")
+    if end_date is not None and date.fromisoformat(end_date) < dt_util.now().date():
+        raise vol.Invalid("end date must not be in the past")
     for schedule_entity in config["guest_schedules"].values():
         if not _entity_exists(hass, schedule_entity):
             raise vol.Invalid("unknown schedule")

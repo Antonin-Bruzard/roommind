@@ -220,9 +220,6 @@ def _validate_guest(data: dict) -> dict:
         raise vol.Invalid("duplicate guest room")
     if not set(schedules).issubset(set(rooms)):
         raise vol.Invalid("guest schedule for a room that is not a guest room")
-    end_date = data["end_date"]
-    if end_date is not None and date.fromisoformat(end_date) < date.today():
-        raise vol.Invalid("end date must not be in the past")
     return data
 
 

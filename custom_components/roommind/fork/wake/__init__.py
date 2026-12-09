@@ -43,6 +43,7 @@ async def async_adjust_schedule_blocks(
 
 
 def resolve_schedule_block_state(
+    hass: HomeAssistant,
     room: dict,
     schedule_blocks: dict | None,
     state_unavailable: bool,

@@ -138,11 +138,6 @@ def test_guest_rejects_bad_end_date(end_date):
         validate_section(SECTION_GUEST, {"guest_rooms": [], "end_date": end_date})
 
 
-def test_guest_rejects_past_end_date():
-    with pytest.raises(vol.Invalid):
-        validate_section(SECTION_GUEST, {"guest_rooms": [], "end_date": "2000-01-01"})
-
-
 def test_guest_accepts_future_end_date():
     future = _future_date()
     config = validate_section(SECTION_GUEST, {"guest_rooms": [], "end_date": future})
@@ -316,6 +311,25 @@ async def test_set_wake_section_purges_retained_of_removed_persons(fork_store):
 
     assert fork_store.get_retained_wakeup("person.alice", day) is not None
     assert fork_store.get_retained_wakeup("person.bob", day) is None
+
+
+@pytest.mark.asyncio
+async def test_load_preserves_past_guest_end_date(fork_store):
+    fork_store._store.async_load = AsyncMock(
+        return_value={
+            "wake": {"rooms": {}, "retained": {}},
+            "guest": {
+                "guest_rooms": ["piece_invites"],
+                "guest_schedules": {"piece_invites": "schedule.guest"},
+                "end_date": "2000-01-01",
+            },
+        }
+    )
+    await fork_store.async_load()
+
+    guest = fork_store.get_guest()
+    assert guest["guest_rooms"] == ["piece_invites"]
+    assert guest["end_date"] == "2000-01-01"
 
 
 @pytest.mark.asyncio

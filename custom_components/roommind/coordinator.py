@@ -3091,7 +3091,9 @@ class RoomMindCoordinator(DataUpdateCoordinator):
         # fork-hook: H4 - on/off from adjusted blocks, not the schedule entity (A4, A8)
         from .fork import resolve_schedule_block_state  # noqa: PLC0415
 
-        state_unavailable, state_on = resolve_schedule_block_state(room, schedule_blocks, state_unavailable, state_on)
+        state_unavailable, state_on = resolve_schedule_block_state(
+            self.hass, room, schedule_blocks, state_unavailable, state_on
+        )
 
         if state_unavailable:
             # #308 follow-up: when the schedule entity briefly flickers to

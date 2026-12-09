@@ -28,6 +28,28 @@ from tests.coordinator.conftest import (
 ROOM_ID = SAMPLE_ROOM["area_id"]
 
 
+async def _configured_fork(hass):
+    """Put a configured fork store in ``hass.data`` so the facade runs its adapters."""
+    from custom_components.roommind.fork.store import FORK_DATA_KEY, SECTION_WAKE
+
+    fork_store = ForkStore(hass)
+    fork_store._store = AsyncMock()
+    fork_store._store.async_load = AsyncMock(return_value=None)
+    fork_store._store.async_save = AsyncMock()
+    await fork_store.async_load()
+    await fork_store.async_set_section(
+        SECTION_WAKE,
+        {
+            "rooms": {
+                "piece_exemple": {
+                    "persons": [{"person_entity": "person.alice", "sources": ["sensor.alice_next_alarm"]}]
+                }
+            }
+        },
+    )
+    hass.data.setdefault(DOMAIN, {})[FORK_DATA_KEY] = fork_store
+
+
 # ---------------------------------------------------------------------------
 # H2/H3 : copies, repli sur erreur
 # ---------------------------------------------------------------------------
@@ -35,6 +57,7 @@ ROOM_ID = SAMPLE_ROOM["area_id"]
 
 @pytest.mark.asyncio
 async def test_adjust_room_passes_copies_and_returns_adapter_result(hass):
+    await _configured_fork(hass)
     room = {"area_id": "piece_exemple", "comfort_heat": 20.0}
     settings = {"control_mode": "mpc"}
 
@@ -54,6 +77,7 @@ async def test_adjust_room_passes_copies_and_returns_adapter_result(hass):
 
 @pytest.mark.asyncio
 async def test_adjust_room_failure_falls_back(hass):
+    await _configured_fork(hass)
     room = {"area_id": "piece_exemple"}
     settings = {"control_mode": "mpc"}
 
@@ -68,6 +92,7 @@ async def test_adjust_room_failure_falls_back(hass):
 
 @pytest.mark.asyncio
 async def test_adjust_schedule_blocks_passes_copy_and_returns_adapter_result(hass):
+    await _configured_fork(hass)
     blocks = {"monday": [{"from": "04:00:00", "to": "05:00:00", "data": {"temperature": 20}}]}
 
     async def _mutating_adapter(hass, room, blocks, *, now=None):
@@ -83,6 +108,7 @@ async def test_adjust_schedule_blocks_passes_copy_and_returns_adapter_result(has
 
 @pytest.mark.asyncio
 async def test_adjust_schedule_blocks_failure_falls_back(hass):
+    await _configured_fork(hass)
     blocks = {"monday": []}
 
     async def _boom(*args, **kwargs):
@@ -94,21 +120,30 @@ async def test_adjust_schedule_blocks_failure_falls_back(hass):
     assert adjusted is blocks
 
 
-def test_resolve_block_state_uses_adapter():
+@pytest.mark.asyncio
+async def test_resolve_block_state_uses_adapter(hass):
+    await _configured_fork(hass)
     room = {"area_id": "piece_exemple"}
     with patch(
         "custom_components.roommind.fork.wake.resolve_schedule_block_state", return_value=(False, True)
     ) as adapter:
-        result = resolve_schedule_block_state(room, {"monday": []}, True, False, now=None)
+        result = resolve_schedule_block_state(hass, room, {"monday": []}, True, False, now=None)
 
     assert result == (False, True)
     adapter.assert_called_once()
 
 
-def test_resolve_block_state_failure_falls_back():
+@pytest.mark.asyncio
+async def test_resolve_block_state_failure_falls_back(hass):
+    await _configured_fork(hass)
     room = {"area_id": "piece_exemple"}
     with patch("custom_components.roommind.fork.wake.resolve_schedule_block_state", side_effect=RuntimeError("boom")):
-        assert resolve_schedule_block_state(room, None, True, False) == (True, False)
+        assert resolve_schedule_block_state(hass, room, None, True, False) == (True, False)
+
+
+@pytest.mark.asyncio
+async def test_resolve_block_state_short_circuits_when_unconfigured(hass):
+    assert resolve_schedule_block_state(hass, {"area_id": "piece_exemple"}, None, True, False) == (True, False)
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +161,7 @@ async def test_setup_entities_ignores_unknown_platform(hass, mock_config_entry):
 
 @pytest.mark.asyncio
 async def test_setup_entities_failure_falls_back(hass, mock_config_entry):
+    await _configured_fork(hass)
     add_entities = MagicMock()
 
     async def _boom(*args, **kwargs):
@@ -251,7 +287,7 @@ async def test_setup_entry_subsystem_failure_keeps_the_other(hass, mock_config_e
 
 _IDENTITY_ROOM = AsyncMock(side_effect=lambda hass, room, settings, *, now=None: (room, settings))
 _IDENTITY_BLOCKS = AsyncMock(side_effect=lambda hass, room, blocks, *, now=None: blocks)
-_IDENTITY_STATE = MagicMock(side_effect=lambda room, blocks, unavailable, on, *, now=None: (unavailable, on))
+_IDENTITY_STATE = MagicMock(side_effect=lambda hass, room, blocks, unavailable, on, *, now=None: (unavailable, on))
 _COMPARED_KEYS = (
     "target_temp",
     "heat_target",
@@ -333,6 +369,7 @@ async def test_coordinator_cycle_is_identical_with_empty_fork_store(hass, mock_c
 async def test_coordinator_cycle_calls_h2_h3_h4(hass, mock_config_entry):
     store = _make_store_mock({ROOM_ID: SAMPLE_ROOM})
     hass.data = {DOMAIN: {"store": store}}
+    await _configured_fork(hass)
     hass.states.get = MagicMock(side_effect=make_mock_states_get(schedule_state="on", schedule_attrs={}))
     hass.services.async_call = AsyncMock(return_value=None)
 
@@ -390,7 +427,20 @@ async def test_setup_entry_unload_failure_is_swallowed(hass, mock_config_entry):
 
 @pytest.mark.asyncio
 async def test_setup_entities_real_adapters_add_nothing(hass, mock_config_entry):
+    await _configured_fork(hass)
     add_entities = MagicMock()
     await async_setup_entities(hass, mock_config_entry, add_entities, "sensor")
     await async_setup_entities(hass, mock_config_entry, add_entities, "switch")
     add_entities.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_unconfigured_fork_does_not_copy(hass):
+    """n1: without configuration the upstream objects are returned untouched, no copy."""
+    room = {"area_id": "piece_exemple"}
+    settings = {"control_mode": "mpc"}
+    blocks = {"monday": []}
+    with patch("custom_components.roommind.fork.copy.deepcopy") as deepcopy:
+        assert await async_adjust_room(hass, room, settings) == (room, settings)
+        assert await async_adjust_schedule_blocks(hass, room, blocks) is blocks
+    deepcopy.assert_not_called()

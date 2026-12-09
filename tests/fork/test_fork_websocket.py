@@ -181,10 +181,11 @@ async def test_set_unknown_guest_area_refused(ws_hass, connection):
     assert connection.send_error.call_args.args[1] == "invalid_format"
 
 
+@pytest.mark.freeze_time("2026-06-21 12:00:00", tz_offset=0)
 @pytest.mark.asyncio
 async def test_set_past_guest_end_date_refused(ws_hass, connection):
     config = _guest_config()
-    config["end_date"] = "2000-01-01"
+    config["end_date"] = "2026-06-20"
     await _set(ws_hass, connection, _msg_set("guest", config))
     assert connection.send_error.call_args.args[1] == "invalid_format"
 

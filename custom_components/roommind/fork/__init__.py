@@ -111,6 +111,19 @@ def _log_fork_failure(message: str) -> None:
     _LOGGER.warning(message)
 
 
+def _fork_is_configured(hass: HomeAssistant) -> bool:
+    """Vrai si le store du fork porte au moins une fonction configuree.
+
+    Court-circuit avant toute copie : sans configuration, l'amont garde ses
+    objets d'origine (A8, n1).
+    """
+    from ..const import DOMAIN
+    from .store import FORK_DATA_KEY
+
+    store = hass.data.get(DOMAIN, {}).get(FORK_DATA_KEY)
+    return store is not None and bool(store.is_configured())
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> Callable[[], None]:
     """Demarre la facade (H1) et renvoie l'arret a brancher sur ``async_on_unload``."""
     from ..const import DOMAIN
@@ -170,6 +183,8 @@ async def async_adjust_room(
     avec le reste du cycle amont. Une erreur renvoie l'entree inchangee (A8,
     S14).
     """
+    if not _fork_is_configured(hass):
+        return room, settings
     try:
         from .guest import async_adjust_room as guest_adjust_room
 
@@ -191,6 +206,8 @@ async def async_adjust_schedule_blocks(
     L'adaptateur recoit une copie : le cache de blocs amont (lu par les
     diagnostics, S20) n'est jamais mute en place.
     """
+    if not _fork_is_configured(hass):
+        return schedule_blocks
     try:
         from .wake import async_adjust_schedule_blocks as wake_adjust_schedule_blocks
 
@@ -201,6 +218,7 @@ async def async_adjust_schedule_blocks(
 
 
 def resolve_schedule_block_state(
+    hass: HomeAssistant,
     room: dict,
     schedule_blocks: dict | None,
     state_unavailable: bool,
@@ -209,10 +227,12 @@ def resolve_schedule_block_state(
     now: datetime | None = None,
 ) -> tuple[bool, bool]:
     """Deduit l'on/off des blocs ajustes (H4). No-op tant que non configure."""
+    if not _fork_is_configured(hass):
+        return state_unavailable, state_on
     try:
         from .wake import resolve_schedule_block_state as wake_resolve_block_state
 
-        return wake_resolve_block_state(room, schedule_blocks, state_unavailable, state_on, now=now)
+        return wake_resolve_block_state(hass, room, schedule_blocks, state_unavailable, state_on, now=now)
     except Exception:  # noqa: BLE001 - fork failure falls back to upstream behaviour
         _log_fork_failure("Fork block state failed; using the upstream schedule state")
         return state_unavailable, state_on
@@ -230,7 +250,7 @@ async def async_setup_entities(
     l'amont (A8). Chaque plateforme a son adaptateur dedie.
     """
     adapter_name = _ENTITY_ADAPTERS.get(platform)
-    if adapter_name is None:
+    if adapter_name is None or not _fork_is_configured(hass):
         return None
     try:
         if adapter_name == "wake":
