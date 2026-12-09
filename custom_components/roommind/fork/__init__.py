@@ -7,6 +7,8 @@ etats HA lui sont passes en argument.
 
 from __future__ import annotations
 
+import copy
+import logging
 from collections.abc import Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -32,7 +34,10 @@ if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
     from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
-FORK_DATA_KEY = "fork"
+_LOGGER = logging.getLogger(__name__)
+
+#: Adaptateurs par plateforme pour H5 (A15).
+_ENTITY_ADAPTERS = {"sensor": "wake", "switch": "guest"}
 
 __all__ = [
     "DEFAULT_MAX_AGE_SECONDS",
@@ -97,25 +102,56 @@ def validate_cloud_coverage(value: Any) -> float | None:
 #
 # Chaque point d'entree est un no-op tant que rien n'est configure (A8). Ils
 # donnent aux ajouts un point d'accroche stable (H1-H5) sans toucher a la
-# logique amont quand la fonction est desactivee (S14).
+# logique amont quand la fonction est desactivee (S14). Tout appel est protege :
+# une erreur du fork renvoie l'entree amont inchangee.
+
+
+def _log_fork_failure(message: str) -> None:
+    """Journal neutre : jamais de personne, d'heure ni d'entity_id (S9)."""
+    _LOGGER.warning(message)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> Callable[[], None]:
     """Demarre la facade (H1) et renvoie l'arret a brancher sur ``async_on_unload``."""
     from ..const import DOMAIN
-    from .store import ForkStore
+    from .guest import async_start as guest_start
+    from .store import FORK_DATA_KEY, ForkStore
+    from .wake import async_start as wake_start
     from .websocket import async_register_fork_websocket_commands, get_fork_store
 
     domain_data = hass.data.setdefault(DOMAIN, {})
-    if get_fork_store(hass) is None:
-        store = ForkStore(hass)
-        await store.async_load()
-        domain_data[FORK_DATA_KEY] = store
+    try:
+        if get_fork_store(hass) is None:
+            store = ForkStore(hass)
+            await store.async_load()
+            domain_data[FORK_DATA_KEY] = store
+    except Exception:  # noqa: BLE001 - a broken fork file must not break RoomMind
+        _log_fork_failure("Fork configuration unavailable; RoomMind runs with upstream behaviour")
+        domain_data.pop(FORK_DATA_KEY, None)
+
     if not domain_data.get("fork_ws_registered"):
-        async_register_fork_websocket_commands(hass)
+        try:
+            async_register_fork_websocket_commands(hass)
+        except Exception:  # noqa: BLE001 - registration is not worth failing setup
+            _log_fork_failure("Fork commands could not be registered")
         domain_data["fork_ws_registered"] = True
 
+    unloaders: list[Callable[[], None]] = []
+    for starter in (wake_start, guest_start):
+        try:
+            unload = await starter(hass, entry)
+        except Exception:  # noqa: BLE001 - one subsystem must not stop the other
+            _log_fork_failure("Fork subsystem failed to start; continuing without it")
+            continue
+        if callable(unload):
+            unloaders.append(unload)
+
     def _unload() -> None:
+        for unload in reversed(unloaders):
+            try:
+                unload()
+            except Exception:  # noqa: BLE001 - unload is best effort
+                _LOGGER.debug("Fork subsystem unload failed", exc_info=True)
         domain_data.pop(FORK_DATA_KEY, None)
 
     return _unload
@@ -130,11 +166,17 @@ async def async_adjust_room(
 ) -> tuple[dict, dict]:
     """Ajuste des copies en memoire de la piece et des reglages (H2).
 
-    No-op tant que rien n'est configure : les objets recus sont renvoyes tels
-    quels, si bien que les consignes et les commandes restent celles de
-    l'amont (A8).
+    L'adaptateur recoit des copies : il ne peut pas muter les objets partages
+    avec le reste du cycle amont. Une erreur renvoie l'entree inchangee (A8,
+    S14).
     """
-    return room, settings
+    try:
+        from .guest import async_adjust_room as guest_adjust_room
+
+        return await guest_adjust_room(hass, copy.deepcopy(room), copy.deepcopy(settings), now=now)
+    except Exception:  # noqa: BLE001 - fork failure falls back to upstream behaviour
+        _log_fork_failure("Fork room adjustment failed; using the upstream room")
+        return room, settings
 
 
 async def async_adjust_schedule_blocks(
@@ -144,8 +186,18 @@ async def async_adjust_schedule_blocks(
     *,
     now: datetime | None = None,
 ) -> dict | None:
-    """Ajuste les blocs de planning (reveil) (H3). No-op tant que non configure."""
-    return schedule_blocks
+    """Ajuste les blocs de planning (reveil) (H3).
+
+    L'adaptateur recoit une copie : le cache de blocs amont (lu par les
+    diagnostics, S20) n'est jamais mute en place.
+    """
+    try:
+        from .wake import async_adjust_schedule_blocks as wake_adjust_schedule_blocks
+
+        return await wake_adjust_schedule_blocks(hass, room, copy.deepcopy(schedule_blocks), now=now)
+    except Exception:  # noqa: BLE001 - fork failure falls back to upstream behaviour
+        _log_fork_failure("Fork schedule adjustment failed; using the upstream schedule")
+        return schedule_blocks
 
 
 def resolve_schedule_block_state(
@@ -153,9 +205,17 @@ def resolve_schedule_block_state(
     schedule_blocks: dict | None,
     state_unavailable: bool,
     state_on: bool,
+    *,
+    now: datetime | None = None,
 ) -> tuple[bool, bool]:
     """Deduit l'on/off des blocs ajustes (H4). No-op tant que non configure."""
-    return state_unavailable, state_on
+    try:
+        from .wake import resolve_schedule_block_state as wake_resolve_block_state
+
+        return wake_resolve_block_state(room, schedule_blocks, state_unavailable, state_on, now=now)
+    except Exception:  # noqa: BLE001 - fork failure falls back to upstream behaviour
+        _log_fork_failure("Fork block state failed; using the upstream schedule state")
+        return state_unavailable, state_on
 
 
 async def async_setup_entities(
@@ -167,6 +227,20 @@ async def async_setup_entities(
     """Ajoute les entites du fork pour une plateforme (H5).
 
     No-op tant que rien n'est configure : la liste d'entites reste identique a
-    l'amont (A8).
+    l'amont (A8). Chaque plateforme a son adaptateur dedie.
     """
+    adapter_name = _ENTITY_ADAPTERS.get(platform)
+    if adapter_name is None:
+        return None
+    try:
+        if adapter_name == "wake":
+            from .wake import async_setup_entities as wake_setup_entities
+
+            await wake_setup_entities(hass, entry, async_add_entities)
+        else:
+            from .guest import async_setup_entities as guest_setup_entities
+
+            await guest_setup_entities(hass, entry, async_add_entities)
+    except Exception:  # noqa: BLE001 - fork failure leaves the upstream entity list
+        _log_fork_failure("Fork entities could not be set up; keeping the upstream entities")
     return None

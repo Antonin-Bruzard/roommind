@@ -7,6 +7,10 @@ Toute la configuration est validee par des schemas ``voluptuous`` stricts :
 cles inattendues, mauvais domaines d'entite et valeurs hors bornes sont
 refuses. Les valeurs par defaut viennent de la grille (fenetre 04:00-11:00,
 duree minimale 60 min).
+
+Les sources de reveil sont restreintes au domaine ``sensor`` (capteur
+``next_alarm`` de l'app compagnon, capteur Garmin Connect). Une personne doit
+avoir au moins une source, sans doublon.
 """
 
 from __future__ import annotations
@@ -28,6 +32,9 @@ _LOGGER = logging.getLogger(__name__)
 
 STORAGE_KEY = f"{DOMAIN}_fork"
 STORAGE_VERSION = 1
+
+#: Cle de ``hass.data[DOMAIN]`` ou vit le store du fork.
+FORK_DATA_KEY = "fork"
 
 SECTION_WAKE = "wake"
 SECTION_GUEST = "guest"
@@ -102,8 +109,18 @@ def _timestamp(value: Any) -> str:
     return parsed.isoformat()
 
 
+def _strict_int(value: Any) -> int:
+    """Valide un entier reel : ni booleen, ni texte, ni flottant, ni infini."""
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise vol.Invalid("expected an integer")
+    return value
+
+
 def _minutes(clock: str) -> int:
-    """Minutes depuis minuit pour ``HH:MM`` ou ``HH:MM:SS``."""
+    """Minutes depuis minuit pour ``HH:MM`` ou ``HH:MM:SS``.
+
+    Les secondes sont ignorees : la fenetre du matin s'exprime a la minute.
+    """
     parts = clock.split(":")
     return int(parts[0]) * 60 + int(parts[1])
 
@@ -112,10 +129,19 @@ PERSON_ENTITY = _entity_id("person")
 SENSOR_ENTITY = _entity_id("sensor")
 SCHEDULE_ENTITY = _entity_id("schedule")
 
+
+def _unique_sources(sources: list[str]) -> list[str]:
+    if len(set(sources)) != len(sources):
+        raise vol.Invalid("duplicate wake source")
+    return sources
+
+
 PERSON_SCHEMA = vol.Schema(
     {
         vol.Required("person_entity"): PERSON_ENTITY,
-        vol.Required("sources", default=list): vol.All([SENSOR_ENTITY], vol.Length(min=0, max=MAX_SOURCES_PER_PERSON)),
+        vol.Required("sources"): vol.All(
+            [SENSOR_ENTITY], vol.Length(min=1, max=MAX_SOURCES_PER_PERSON), _unique_sources
+        ),
     }
 )
 
@@ -145,7 +171,7 @@ WAKE_ROOM_SCHEMA = vol.All(
             vol.Required("window_start", default=DEFAULT_WINDOW_START): _time_of_day,
             vol.Required("window_end", default=DEFAULT_WINDOW_END): _time_of_day,
             vol.Required("min_comfort_minutes", default=DEFAULT_MIN_COMFORT_MINUTES): vol.All(
-                vol.Coerce(int), vol.Range(min=MIN_COMFORT_MINUTES, max=MAX_COMFORT_MINUTES)
+                _strict_int, vol.Range(min=MIN_COMFORT_MINUTES, max=MAX_COMFORT_MINUTES)
             ),
         }
     ),
@@ -194,6 +220,9 @@ def _validate_guest(data: dict) -> dict:
         raise vol.Invalid("duplicate guest room")
     if not set(schedules).issubset(set(rooms)):
         raise vol.Invalid("guest schedule for a room that is not a guest room")
+    end_date = data["end_date"]
+    if end_date is not None and date.fromisoformat(end_date) < date.today():
+        raise vol.Invalid("end date must not be in the past")
     return data
 
 
@@ -214,19 +243,18 @@ GUEST_SECTION_SCHEMA = vol.All(
 def default_config() -> dict:
     """Configuration vide, avec les valeurs par defaut de la grille."""
     return {
-        "version": STORAGE_VERSION,
         "wake": {"rooms": {}, "retained": {}},
         "guest": GUEST_SECTION_SCHEMA({}),
     }
 
 
 def validate_config(data: Any) -> dict:
-    """Valide et normalise la configuration complete du store."""
+    """Valide et normalise la configuration complete du store (strict)."""
     if not isinstance(data, dict):
         raise vol.Invalid("fork configuration must be a mapping")
     wake = WAKE_SECTION_SCHEMA(data.get("wake", {}))
     guest = GUEST_SECTION_SCHEMA(data.get("guest", {}))
-    return {"version": STORAGE_VERSION, "wake": wake, "guest": guest}
+    return {"wake": wake, "guest": guest}
 
 
 def validate_section(section: str, config: Any) -> dict:
@@ -243,37 +271,97 @@ def validate_section(section: str, config: Any) -> dict:
 _MIGRATIONS: dict[int, Callable[[dict], dict]] = {}
 
 
-def migrate(data: dict) -> dict:
-    """Applique les migrations de version successives jusqu'a la version courante."""
-    version = int(data.get("version", 1))
+def migrate(data: Any, source_version: int | None = None) -> dict:
+    """Applique les migrations successives depuis ``source_version``.
+
+    La version du store HA fait foi ; aucune copie n'est stockee dans les
+    donnees. Une donnee non-dict est refusee.
+    """
+    if not isinstance(data, dict):
+        raise vol.Invalid("fork configuration must be a mapping")
+    version = STORAGE_VERSION if source_version is None else source_version
+    migrated = data
     while version < STORAGE_VERSION:
         migrator = _MIGRATIONS.get(version)
         if migrator is None:
             break
-        data = migrator(data)
+        migrated = migrator(migrated)
         version += 1
-        data["version"] = version
-    return data
+    return migrated
+
+
+def _load_section(name: str, schema: Any, raw: Any) -> dict:
+    """Valide une section ; une section illisible retombe sur ses defauts."""
+    try:
+        return cast(dict, schema({} if raw is None else raw))
+    except Exception:  # noqa: BLE001 - any corrupt section falls back to defaults
+        _LOGGER.warning("Stored fork %s section is invalid; using defaults for it", name)
+        return cast(dict, schema({}))
+
+
+def _load_sections(data: Any) -> dict:
+    """Valide chaque section independamment (repli par section)."""
+    if not isinstance(data, dict):
+        raise vol.Invalid("fork configuration must be a mapping")
+    return {
+        "wake": _load_section(SECTION_WAKE, WAKE_SECTION_SCHEMA, data.get(SECTION_WAKE)),
+        "guest": _load_section(SECTION_GUEST, GUEST_SECTION_SCHEMA, data.get(SECTION_GUEST)),
+    }
+
+
+class _ForkStorage(Store[dict]):
+    """Store HA avec migration de version branchee sur :func:`migrate`."""
+
+    async def _async_migrate_func(
+        self,
+        old_major_version: int,
+        old_minor_version: int,
+        old_data: dict,
+    ) -> dict:
+        try:
+            old_major = int(old_major_version)
+        except (TypeError, ValueError):
+            _LOGGER.warning("Stored fork configuration has an invalid version; using defaults")
+            return default_config()
+        if old_major > STORAGE_VERSION:
+            # A file written by a newer code cannot be read safely: keep the
+            # fork quiet instead of failing RoomMind (S14).
+            _LOGGER.warning("Stored fork configuration is newer than this version; using defaults")
+            return default_config()
+        try:
+            return migrate(old_data, source_version=old_major)
+        except Exception:  # noqa: BLE001 - a corrupt migration falls back to defaults
+            _LOGGER.warning("Stored fork configuration could not be migrated; using defaults")
+            return default_config()
 
 
 class ForkStore:
     """Store HA du fork, separe du store amont."""
 
     def __init__(self, hass: HomeAssistant) -> None:
-        self._store: Store[dict] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._store: Store[dict] = _ForkStorage(hass, STORAGE_VERSION, STORAGE_KEY)
         self._data: dict = default_config()
 
     async def async_load(self) -> None:
-        """Charge la configuration, ou repart des defauts si elle est illisible."""
-        stored = await self._store.async_load()
+        """Charge la configuration, ou repart des defauts si elle est illisible.
+
+        Une panne du fork ne doit jamais empecher RoomMind de demarrer (S14) :
+        toute exception de lecture, de migration ou de validation est journalisee
+        sans donnee personnelle (S9) et retombe sur une configuration vide.
+        """
+        try:
+            stored = await self._store.async_load()
+        except Exception:  # noqa: BLE001 - a broken fork file must not break RoomMind
+            _LOGGER.warning("Stored fork configuration could not be read; using empty configuration")
+            self._data = default_config()
+            return
         if not stored:
             self._data = default_config()
             return
         try:
-            self._data = validate_config(migrate(stored))
-        except (vol.Invalid, TypeError, ValueError):
-            # Neutral warning: never echo personal data (S9, S11).
-            _LOGGER.warning("Stored fork configuration is invalid; falling back to defaults")
+            self._data = _load_sections(migrate(stored, source_version=STORAGE_VERSION))
+        except Exception:  # noqa: BLE001 - non-dict or wholly corrupt file
+            _LOGGER.warning("Stored fork configuration is invalid; using empty configuration")
             self._data = default_config()
 
     async def _async_save(self) -> None:
@@ -307,7 +395,10 @@ class ForkStore:
         PERSON_ENTITY(person_entity)
         if wake_time.tzinfo is None:
             raise vol.Invalid("timestamp must carry a timezone")
-        days = self._data["wake"]["retained"].setdefault(person_entity, {})
+        retained = self._data["wake"]["retained"]
+        if person_entity not in retained and len(retained) >= MAX_WAKE_ROOMS:
+            raise vol.Invalid("too many retained persons")
+        days = retained.setdefault(person_entity, {})
         days[day.isoformat()] = wake_time.isoformat()
         for old_day in sorted(days)[:-MAX_RETAINED_DAYS]:
             del days[old_day]
@@ -318,6 +409,12 @@ class ForkStore:
         normalized = validate_section(section, config)
         if section == SECTION_WAKE:
             self._data["wake"]["rooms"] = normalized["rooms"]
+            # S10: drop retained wake-ups of persons no room uses any more.
+            persons = {person["person_entity"] for room in normalized["rooms"].values() for person in room["persons"]}
+            retained = self._data["wake"]["retained"]
+            for person_entity in list(retained):
+                if person_entity not in persons:
+                    del retained[person_entity]
         elif section == SECTION_GUEST:
             self._data["guest"] = normalized
         else:  # pragma: no cover - validate_section already raises

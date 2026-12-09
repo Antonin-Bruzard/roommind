@@ -16,7 +16,7 @@ from homeassistant.components import websocket_api
 from homeassistant.helpers import area_registry as ar
 
 from ..const import DOMAIN
-from .store import SECTION_GUEST, SECTION_WAKE, ForkStore, validate_section
+from .store import FORK_DATA_KEY, SECTION_GUEST, SECTION_WAKE, ForkStore, validate_section
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -25,8 +25,6 @@ _LOGGER = logging.getLogger(__name__)
 
 WS_CONFIG_GET = "roommind/fork/config/get"
 WS_CONFIG_SET = "roommind/fork/config/set"
-
-FORK_DATA_KEY = "fork"
 
 GET_SCHEMA = {vol.Required("type"): WS_CONFIG_GET}
 
@@ -46,14 +44,20 @@ def _area_exists(hass: HomeAssistant, area_id: str) -> bool:
     return ar.async_get(hass).async_get_area(area_id) is not None
 
 
+def _is_roommind_room(hass: HomeAssistant, area_id: str) -> bool:
+    """Vrai si la piece est deja configuree dans RoomMind."""
+    store = hass.data.get(DOMAIN, {}).get("store")
+    return store is not None and store.get_room(area_id) is not None
+
+
 def _entity_exists(hass: HomeAssistant, entity_id: str) -> bool:
     return hass.states.get(entity_id) is not None
 
 
 def _validate_wake_references(hass: HomeAssistant, config: dict) -> None:
     for area_id, room in config["rooms"].items():
-        if not _area_exists(hass, area_id):
-            raise vol.Invalid("unknown area")
+        if not _area_exists(hass, area_id) or not _is_roommind_room(hass, area_id):
+            raise vol.Invalid("unknown room")
         for person in room["persons"]:
             if not _entity_exists(hass, person["person_entity"]):
                 raise vol.Invalid("unknown person")
@@ -64,8 +68,8 @@ def _validate_wake_references(hass: HomeAssistant, config: dict) -> None:
 
 def _validate_guest_references(hass: HomeAssistant, config: dict) -> None:
     for area_id in config["guest_rooms"]:
-        if not _area_exists(hass, area_id):
-            raise vol.Invalid("unknown area")
+        if not _area_exists(hass, area_id) or not _is_roommind_room(hass, area_id):
+            raise vol.Invalid("unknown room")
     for schedule_entity in config["guest_schedules"].values():
         if not _entity_exists(hass, schedule_entity):
             raise vol.Invalid("unknown schedule")

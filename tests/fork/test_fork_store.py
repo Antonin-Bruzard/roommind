@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 
@@ -12,6 +13,7 @@ from custom_components.roommind.fork.store import (
     DEFAULT_MIN_COMFORT_MINUTES,
     DEFAULT_WINDOW_END,
     DEFAULT_WINDOW_START,
+    MAX_WAKE_ROOMS,
     SECTION_GUEST,
     SECTION_WAKE,
     default_config,
@@ -31,16 +33,19 @@ def _wake(**overrides):
     return room
 
 
+def _future_date() -> str:
+    return (date.today() + timedelta(days=30)).isoformat()
+
+
 def test_default_config_values():
     config = default_config()
-    assert config["version"] == 1
     assert config["wake"] == {"rooms": {}, "retained": {}}
     assert config["guest"] == {"guest_rooms": [], "guest_schedules": {}, "end_date": None}
 
 
 def test_validate_config_applies_grid_defaults():
-    config = validate_config({"wake": {"rooms": {"bureau": {}}}})
-    room = config["wake"]["rooms"]["bureau"]
+    config = validate_config({"wake": {"rooms": {"piece_exemple": {}}}})
+    room = config["wake"]["rooms"]["piece_exemple"]
     assert room == {
         "persons": [],
         "window_start": DEFAULT_WINDOW_START,
@@ -62,20 +67,22 @@ def test_validate_section_unknown_section():
 @pytest.mark.parametrize(
     "person",
     [
-        {"person_entity": "sensor.alice", "sources": []},
+        {"person_entity": "sensor.alice", "sources": ["sensor.ok"]},
+        {"person_entity": "person.alice", "sources": []},
         {"person_entity": "person.alice", "sources": ["person.bob"]},
+        {"person_entity": "person.alice", "sources": ["sensor.ok", "sensor.ok"]},
         {"person_entity": "person.alice", "sources": ["sensor.ok"], "extra": 1},
     ],
 )
 def test_wake_person_schema_is_strict(person):
     with pytest.raises(vol.Invalid):
-        validate_section(SECTION_WAKE, {"rooms": {"bureau": {"persons": [person]}}})
+        validate_section(SECTION_WAKE, {"rooms": {"piece_exemple": {"persons": [person]}}})
 
 
 def test_wake_rejects_duplicate_person():
-    person = {"person_entity": "person.alice", "sources": []}
+    person = {"person_entity": "person.alice", "sources": ["sensor.alice_next_alarm"]}
     with pytest.raises(vol.Invalid):
-        validate_section(SECTION_WAKE, {"rooms": {"bureau": {"persons": [person, person]}}})
+        validate_section(SECTION_WAKE, {"rooms": {"piece_exemple": {"persons": [person, person]}}})
 
 
 @pytest.mark.parametrize(
@@ -86,29 +93,33 @@ def test_wake_rejects_duplicate_person():
         {"window_end": "24:00"},
         {"min_comfort_minutes": 0},
         {"min_comfort_minutes": 24 * 60 + 1},
+        {"min_comfort_minutes": True},
+        {"min_comfort_minutes": "60"},
+        {"min_comfort_minutes": 60.9},
+        {"min_comfort_minutes": float("inf")},
         {"window_start": "04:00", "unexpected": True},
     ],
 )
 def test_wake_room_schema_is_strict(room):
     with pytest.raises(vol.Invalid):
-        validate_section(SECTION_WAKE, {"rooms": {"bureau": room}})
+        validate_section(SECTION_WAKE, {"rooms": {"piece_exemple": room}})
 
 
 def test_wake_rejects_invalid_area_id():
     with pytest.raises(vol.Invalid):
-        validate_section(SECTION_WAKE, {"rooms": {"Bureau": {}}})
+        validate_section(SECTION_WAKE, {"rooms": {"PieceExemple": {}}})
 
 
 def test_guest_rejects_duplicate_room():
     with pytest.raises(vol.Invalid):
-        validate_section(SECTION_GUEST, {"guest_rooms": ["bureau", "bureau"]})
+        validate_section(SECTION_GUEST, {"guest_rooms": ["piece_invites", "piece_invites"]})
 
 
 def test_guest_rejects_schedule_outside_guest_rooms():
     with pytest.raises(vol.Invalid):
         validate_section(
             SECTION_GUEST,
-            {"guest_rooms": ["bureau"], "guest_schedules": {"salon": "schedule.guest"}},
+            {"guest_rooms": ["piece_invites"], "guest_schedules": {"piece_exemple": "schedule.guest"}},
         )
 
 
@@ -117,7 +128,7 @@ def test_guest_rejects_bad_schedule(schedule):
     with pytest.raises(vol.Invalid):
         validate_section(
             SECTION_GUEST,
-            {"guest_rooms": ["bureau"], "guest_schedules": {"bureau": schedule}},
+            {"guest_rooms": ["piece_invites"], "guest_schedules": {"piece_invites": schedule}},
         )
 
 
@@ -127,9 +138,15 @@ def test_guest_rejects_bad_end_date(end_date):
         validate_section(SECTION_GUEST, {"guest_rooms": [], "end_date": end_date})
 
 
-def test_guest_accepts_end_date():
-    config = validate_section(SECTION_GUEST, {"guest_rooms": [], "end_date": "2026-01-10"})
-    assert config["end_date"] == "2026-01-10"
+def test_guest_rejects_past_end_date():
+    with pytest.raises(vol.Invalid):
+        validate_section(SECTION_GUEST, {"guest_rooms": [], "end_date": "2000-01-01"})
+
+
+def test_guest_accepts_future_end_date():
+    future = _future_date()
+    config = validate_section(SECTION_GUEST, {"guest_rooms": [], "end_date": future})
+    assert config["end_date"] == future
 
 
 def test_retained_rejects_naive_timestamp():
@@ -152,8 +169,8 @@ def test_retained_rejects_too_many_days():
 
 
 def test_migrate_without_migrations_keeps_data():
-    data = {"version": 0, "wake": {}, "guest": {}}
-    assert migrate(data)["version"] == 0
+    data = {"wake": {"rooms": {}}, "guest": {}}
+    assert migrate(data, source_version=0) == data
 
 
 @pytest.mark.asyncio
@@ -167,22 +184,96 @@ async def test_load_without_stored_data_uses_defaults(fork_store):
 async def test_load_valid_data(fork_store):
     fork_store._store.async_load = AsyncMock(
         return_value={
-            "version": 1,
-            "wake": {"rooms": {"bureau": _wake()}, "retained": {}},
-            "guest": {"guest_rooms": ["bureau"], "guest_schedules": {"bureau": "schedule.guest"}},
+            "wake": {"rooms": {"piece_exemple": _wake()}, "retained": {}},
+            "guest": {"guest_rooms": ["piece_invites"], "guest_schedules": {"piece_invites": "schedule.guest"}},
         }
     )
     await fork_store.async_load()
     assert fork_store.is_configured() is True
-    assert fork_store.get_wake_room("bureau")["persons"][0]["person_entity"] == "person.alice"
+    assert fork_store.get_wake_room("piece_exemple")["persons"][0]["person_entity"] == "person.alice"
 
 
 @pytest.mark.asyncio
-async def test_load_invalid_data_falls_back_to_defaults(fork_store, caplog):
-    fork_store._store.async_load = AsyncMock(return_value={"wake": {"rooms": "not-a-dict"}})
+@pytest.mark.parametrize("stored", [[], "x", 42, {"version": None}])
+async def test_load_non_dict_or_bad_version_uses_defaults(fork_store, stored):
+    fork_store._store.async_load = AsyncMock(return_value=stored)
     await fork_store.async_load()
     assert fork_store.is_configured() is False
+
+
+@pytest.mark.asyncio
+async def test_load_store_exception_uses_defaults(fork_store):
+    fork_store._store.async_load = AsyncMock(side_effect=NotImplementedError)
+    await fork_store.async_load()
+    assert fork_store.is_configured() is False
+
+
+@pytest.mark.asyncio
+async def test_load_invalid_section_falls_back_per_section(fork_store, caplog):
+    fork_store._store.async_load = AsyncMock(
+        return_value={"wake": {"rooms": {"piece_exemple": _wake()}}, "guest": "not-a-dict"}
+    )
+    await fork_store.async_load()
+    # The valid wake section survives; only the broken guest section resets.
+    assert fork_store.get_wake_room("piece_exemple") is not None
+    assert fork_store.get_guest()["guest_rooms"] == []
     assert "invalid" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_ha_store_migration_is_used(hass, tmp_path, monkeypatch):
+    """A real HA Store calls ``_async_migrate_func`` when the file version is older."""
+    from custom_components.roommind.fork import store as store_module
+
+    monkeypatch.setattr(store_module, "STORAGE_VERSION", 2)
+    monkeypatch.setitem(
+        store_module._MIGRATIONS,
+        1,
+        lambda data: {"wake": {"rooms": {"piece_exemple": _wake()}, "retained": {}}, "guest": data.get("guest", {})},
+    )
+    hass.config.path = lambda *parts: str(tmp_path.joinpath(*parts))
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    (storage / store_module.STORAGE_KEY).write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "minor_version": 1,
+                "key": store_module.STORAGE_KEY,
+                "data": {"wake": {"rooms": {}}, "guest": {}},
+            }
+        )
+    )
+
+    store = store_module.ForkStore(hass)
+    await store.async_load()
+
+    assert store.get_wake_room("piece_exemple") is not None
+
+
+@pytest.mark.asyncio
+async def test_ha_store_newer_version_uses_defaults(hass, tmp_path):
+    """A file written by a newer code is refused quietly, not raised."""
+    from custom_components.roommind.fork import store as store_module
+
+    hass.config.path = lambda *parts: str(tmp_path.joinpath(*parts))
+    storage = tmp_path / ".storage"
+    storage.mkdir()
+    (storage / store_module.STORAGE_KEY).write_text(
+        json.dumps(
+            {
+                "version": 99,
+                "minor_version": 1,
+                "key": store_module.STORAGE_KEY,
+                "data": {"wake": {"rooms": {"piece_exemple": _wake()}}, "guest": {}},
+            }
+        )
+    )
+
+    store = store_module.ForkStore(hass)
+    await store.async_load()
+
+    assert store.is_configured() is False
 
 
 def test_get_config_hides_retained(fork_store):
@@ -191,10 +282,10 @@ def test_get_config_hides_retained(fork_store):
 
 
 def test_getters_return_copies(fork_store):
-    fork_store._data["wake"]["rooms"]["bureau"] = _wake()
-    room = fork_store.get_wake_room("bureau")
+    fork_store._data["wake"]["rooms"]["piece_exemple"] = _wake()
+    room = fork_store.get_wake_room("piece_exemple")
     room["persons"].clear()
-    assert fork_store.get_wake_room("bureau")["persons"]
+    assert fork_store.get_wake_room("piece_exemple")["persons"]
 
 
 def test_get_wake_room_missing(fork_store):
@@ -207,27 +298,41 @@ async def test_set_wake_section_preserves_retained(fork_store):
     await fork_store.async_remember_wakeup("person.alice", day, datetime(2026, 1, 1, 5, 50, tzinfo=UTC))
     fork_store._store.async_save.reset_mock()
 
-    result = await fork_store.async_set_section(SECTION_WAKE, {"rooms": {"bureau": _wake()}})
+    result = await fork_store.async_set_section(SECTION_WAKE, {"rooms": {"piece_exemple": _wake()}})
 
-    assert result["wake"]["rooms"]["bureau"]["min_comfort_minutes"] == DEFAULT_MIN_COMFORT_MINUTES
+    assert result["wake"]["rooms"]["piece_exemple"]["min_comfort_minutes"] == DEFAULT_MIN_COMFORT_MINUTES
     assert fork_store.get_retained_wakeup("person.alice", day) == "2026-01-01T05:50:00+00:00"
     fork_store._store.async_save.assert_awaited_once()
 
 
 @pytest.mark.asyncio
+async def test_set_wake_section_purges_retained_of_removed_persons(fork_store):
+    day = date(2026, 1, 1)
+    wake_time = datetime(2026, 1, 1, 5, 50, tzinfo=UTC)
+    await fork_store.async_remember_wakeup("person.alice", day, wake_time)
+    await fork_store.async_remember_wakeup("person.bob", day, wake_time)
+
+    await fork_store.async_set_section(SECTION_WAKE, {"rooms": {"piece_exemple": _wake()}})
+
+    assert fork_store.get_retained_wakeup("person.alice", day) is not None
+    assert fork_store.get_retained_wakeup("person.bob", day) is None
+
+
+@pytest.mark.asyncio
 async def test_set_guest_section(fork_store):
+    future = _future_date()
     result = await fork_store.async_set_section(
         SECTION_GUEST,
-        {"guest_rooms": ["bureau"], "guest_schedules": {"bureau": "schedule.guest"}, "end_date": "2026-01-10"},
+        {"guest_rooms": ["piece_invites"], "guest_schedules": {"piece_invites": "schedule.guest"}, "end_date": future},
     )
-    assert result["guest"]["guest_rooms"] == ["bureau"]
-    assert result["guest"]["end_date"] == "2026-01-10"
+    assert result["guest"]["guest_rooms"] == ["piece_invites"]
+    assert result["guest"]["end_date"] == future
 
 
 @pytest.mark.asyncio
 async def test_set_section_rejects_invalid(fork_store):
     with pytest.raises(vol.Invalid):
-        await fork_store.async_set_section(SECTION_WAKE, {"rooms": {"bureau": {"min_comfort_minutes": 0}}})
+        await fork_store.async_set_section(SECTION_WAKE, {"rooms": {"piece_exemple": {"min_comfort_minutes": 0}}})
 
 
 @pytest.mark.asyncio
@@ -239,6 +344,15 @@ async def test_remember_wakeup_prunes_old_days(fork_store):
     retained = fork_store._data["wake"]["retained"]["person.alice"]
     assert len(retained) == 7
     assert start.isoformat() not in retained
+
+
+@pytest.mark.asyncio
+async def test_remember_wakeup_caps_person_count(fork_store):
+    fork_store._data["wake"]["retained"] = {f"person.p{i}": {} for i in range(MAX_WAKE_ROOMS)}
+    with pytest.raises(vol.Invalid):
+        await fork_store.async_remember_wakeup(
+            "person.alice", date(2026, 1, 1), datetime(2026, 1, 1, 5, 50, tzinfo=UTC)
+        )
 
 
 @pytest.mark.asyncio
@@ -285,6 +399,30 @@ def test_migrate_runs_registered_migration(monkeypatch):
     from custom_components.roommind.fork import store as store_module
 
     monkeypatch.setitem(store_module._MIGRATIONS, 0, lambda data: {**data, "migrated": True})
-    result = migrate({"version": 0})
-    assert result["version"] == 1
+    result = migrate({"wake": {}}, source_version=0)
     assert result["migrated"] is True
+
+
+@pytest.mark.asyncio
+async def test_migrate_func_rejects_invalid_version(hass):
+    from custom_components.roommind.fork import store as store_module
+
+    storage = store_module._ForkStorage(hass, 1, "roommind_fork_test")
+    assert await storage._async_migrate_func(None, 1, {}) == default_config()
+
+
+@pytest.mark.asyncio
+async def test_migrate_func_swallows_migration_error(hass, monkeypatch):
+    from custom_components.roommind.fork import store as store_module
+
+    monkeypatch.setattr(store_module, "STORAGE_VERSION", 2)
+    monkeypatch.setitem(store_module._MIGRATIONS, 1, lambda data: (_ for _ in ()).throw(RuntimeError("boom")))
+    storage = store_module._ForkStorage(hass, 2, "roommind_fork_test")
+    assert await storage._async_migrate_func(1, 1, {}) == default_config()
+
+
+def test_load_sections_rejects_non_mapping():
+    from custom_components.roommind.fork import store as store_module
+
+    with pytest.raises(vol.Invalid):
+        store_module._load_sections([])
