@@ -18,6 +18,8 @@ with the airflow, so the first readings still carry the previous state.
 
 from __future__ import annotations
 
+import math
+
 from ..const import (
     HEAD_OFFSET_ALPHA,
     HEAD_OFFSET_GRID_K,
@@ -118,5 +120,6 @@ class HeadOffsetTracker:
                     offset, n = float(value[0]), int(value[1])
                 except (TypeError, ValueError, IndexError):
                     continue
-                if abs(offset) <= HEAD_OFFSET_MAX_K:
+                # fork-hook: H11 — a non-finite stored offset is discarded (S18)
+                if math.isfinite(offset) and abs(offset) <= HEAD_OFFSET_MAX_K:
                     self._offsets.setdefault(eid, {})[state] = [offset, n]

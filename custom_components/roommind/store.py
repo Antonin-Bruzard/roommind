@@ -25,6 +25,7 @@ from .const import (
     DOMAIN,
     OVERRIDE_DURATION_SCHEDULE,
 )
+from .fork import sanitize_thermal_data  # fork-hook: H11
 from .utils.device_utils import (
     devices_to_legacy,
     ensure_room_has_devices,
@@ -138,6 +139,13 @@ class RoomMindStore:
         self._settings = stored.get("settings", {}) if stored else {}
         self._thermal_data = stored.get("thermal_data", {}) if stored else {}
 
+        # fork-hook: H11 — validation des donnees apprises (S18)
+        # A corrupted entry (non-finite number anywhere) resets just that room;
+        # the other rooms keep their learned model.
+        self._thermal_data, thermal_dropped = sanitize_thermal_data(self._thermal_data)
+        if thermal_dropped:
+            _LOGGER.warning("Discarded invalid stored thermal data for %d room(s)", len(thermal_dropped))
+
         # One-time migrations (combined into single pass + single save)
         device_migrated = 0
         hp_migrated = 0
@@ -160,7 +168,14 @@ class RoomMindStore:
             if _clamp_override_until(room):
                 override_end_migrated += 1
         orphan_settings_removed = [k for k in _ORPHAN_SETTINGS_KEYS if self._settings.pop(k, None) is not None]
-        if device_migrated or hp_migrated or override_migrated or override_end_migrated or orphan_settings_removed:
+        if (
+            device_migrated
+            or hp_migrated
+            or override_migrated
+            or override_end_migrated
+            or orphan_settings_removed
+            or thermal_dropped
+        ):
             await self._async_save()
         if device_migrated:
             _LOGGER.info("Migrated %d room(s) to unified device model", device_migrated)
@@ -210,8 +225,13 @@ class RoomMindStore:
         return copy.deepcopy(dict(self._thermal_data))
 
     async def async_save_thermal_data(self, data: dict) -> None:
-        """Replace thermal learning data and persist."""
-        self._thermal_data = data
+        """Replace thermal learning data and persist.
+
+        Non-finite values are dropped per room before persisting, so a corrupted
+        in-memory model can never be written back to the store.
+        """
+        # fork-hook: H11 — validation des donnees apprises (S18)
+        self._thermal_data, _dropped = sanitize_thermal_data(data)
         await self._async_save()
 
     async def async_clear_thermal_data_room(self, area_id: str) -> None:

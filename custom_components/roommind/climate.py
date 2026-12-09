@@ -582,7 +582,7 @@ class RoomMindRoomClimate(_RoomPerWrite, CoordinatorEntity, ClimateEntity):
         live = self._live()
         until = room.get("override_until") if self._override_in_force() else None
         vacation_until = self._store().get_settings().get("vacation_until")
-        return {
+        attributes = {
             "override_until": dt_util.utc_from_timestamp(until).isoformat() if until else None,
             "window_open": bool(live.get("window_open", False)),
             "presence_away": bool(live.get("presence_away", False)),
@@ -591,6 +591,11 @@ class RoomMindRoomClimate(_RoomPerWrite, CoordinatorEntity, ClimateEntity):
             # cheap / normal / expensive, None without a price source
             "price_level": live.get("price_level"),
         }
+        # fork-hook: H11 — expose why a sensor reading was rejected (S18)
+        sensor_status = live.get("sensor_status")
+        if sensor_status:
+            attributes["sensor_status"] = sensor_status
+        return attributes
 
     async def _async_set_override(
         self, heat: float | None, cool: float | None, override_type: str, end: dict | None = None
