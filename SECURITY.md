@@ -52,7 +52,11 @@ Exigences de durcissement issues de la revue du code amont. Elles s'appliquent �
 - **S18** : toute valeur de capteur est validée avant usage : nombre fini (rejet `NaN` et infini), bornes physiques plausibles, âge maximal. Sinon la pièce passe en repli sûr. Le modèle appris ne reçoit et ne stocke jamais de valeur non finie, y compris au rechargement.
 - **S19** : toute durée de chauffe ou de refroidissement forcée et toute durée d'override ont une borne maximale, vérifiée côté serveur sur tous les chemins d'entrée.
 - **S20** : l'exigence de diagnostic S13 vaut pour tous les exports du dépôt (diagnostics HA, commandes, fichiers téléchargés).
-- **S21** : les commandes WebSocket amont qui lisent la présence ou les réglages, ou qui pilotent des appareils, sont réservées aux admins (accroche H10). Un test par commande vérifie le refus pour un non-admin.
+- **S21** : deux niveaux d'accès, appliqués côté serveur (accroche H10) :
+  - **Admin** (`require_admin`) : lecture des présences, des réglages, de l'historique et des analytics, et de la config des pièces ; toute écriture de configuration ; création ou suppression de pièce ; ajout ou modification d'appareil.
+  - **Tout utilisateur HA**, sur les pièces déjà configurées seulement : poser ou annuler un override (durée bornée, S19), changer le mode, activer ou désactiver, annuler l'override des volets.
+
+  La commande ouverte à un non-admin a une liste blanche de champs : tout autre champ, ou une pièce inconnue, fait refuser la requête entière. La vue des pièces servie à un non-admin ne contient que l'état nécessaire à l'affichage et au pilotage. Des tests vérifient pour un non-admin chaque refus et chaque action permise.
 - **S22** : CI du fork : actions épinglées par SHA, `permissions` minimales déclarées par job, aucun auto-merge Dependabot, releases non modifiables.
 - **S23** : S17 à S22 forment le **premier lot de code** du fork. Aucune fonction nouvelle n'est fusionnée et aucune release n'est publiée tant que ce lot n'est pas fusionné avec ses tests.
 - **S24** : dépôt public : aucun détail d'une faiblesse non corrigée en amont (emplacement, scénario, nature précise) dans le code, les commentaires, les tests nommés, les commits, les PR ou les issues. Les libellés restent neutres (« durcissement des entrées »).

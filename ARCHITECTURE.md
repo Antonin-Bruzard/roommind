@@ -2,6 +2,8 @@
 
 Grille d'architecture du fork `Antonin-Bruzard/roommind` de [`snazzybean/roommind`](https://github.com/snazzybean/roommind). Chaque règle a un numéro stable (`A1`, `A2`…), cité dans les briefs et les revues. Ne renumérote pas.
 
+Base du fork : release amont **v2.1.0** (`a56683c`). Elle n'avance que par releases amont (A18).
+
 Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne contraint que les ajouts du fork.
 
 ## Couches
@@ -39,7 +41,7 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | H7 | `services/analytics_service.py` (après `read_schedule_blocks`) | Afficher les blocs ajustés dans les graphiques. |
 | H8 | `frontend/src/roommind-panel.ts` | Importer et afficher la section du fork. |
 | H9 | `SECURITY.md` | Grille du fork placée **avant** le texte amont, conservé intact. |
-| H10 | `websocket_api.py` | Réserver aux admins les commandes visées par S21. |
+| H10 | `websocket_api.py` | Appliquer les niveaux d'accès de S21. |
 | H11 | Fichiers amont concernés par S17 à S19 | Durcissement minimal, testé, sans changement de comportement pour des entrées valides. |
 
 - **A5** : aucun fichier amont n'est reformaté, renommé ou déplacé. `manifest.json` et `const.VERSION` gardent la version amont dans git (voir A19).
@@ -70,7 +72,14 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | EP → RoomMind | entité « surplus accordé » de la pièce (choisie par l'utilisateur) | on/off | EP réserve la puissance de la pièce. |
 
 - **A12** : la priorité d'une pièce dépend de l'écart de température que le modèle RoomMind **prévoit** au début du prochain créneau confort (chaud : consigne − température prévue ; froid : température prévue − consigne ; jamais négatif). Plus l'écart est grand, plus la priorité monte (valeur plus petite), de façon continue et monotone : ni paliers, ni rampe en fonction de l'heure. Réglages par pièce : priorité de base, priorité maximale (valeur ≤ base) et écart qui donne la priorité maximale. Pendant un créneau : écart mesuré à la consigne en cours. Sans prévision fiable : écart actuel ; sans température : priorité de base. Fonction pure dans `fork/logic`.
-- **A13** : pour une pièce couplée à EP : **pendant un créneau confort, le planning gagne toujours**, avec ou sans surplus. Hors créneau, sans surplus accordé (refus, entité absente ou `unavailable`), la pièce reste en éco, hormis le préchauffage ou pré-refroidissement appris pour atteindre le confort à l'heure. Avec surplus accordé : ce préchauffage peut commencer plus tôt et stocker de la chaleur (ou du froid), sans dépasser la consigne confort du prochain créneau. Une pièce non couplée se comporte comme sans EP.
+- **A13** : pour une pièce couplée à EP :
+  - Le préchauffage ou pré-refroidissement appris **tourne toujours, même sans surplus**, pour que la pièce soit à la consigne au début du créneau confort.
+  - **Pendant un créneau confort, le planning gagne**, avec ou sans surplus.
+  - Hors créneau et hors préchauffage appris, sans surplus accordé (refus, entité absente ou `unavailable`), la pièce reste en éco.
+  - Avec surplus accordé : le démarrage peut avoir lieu plus tôt et stocker de la chaleur (ou du froid), **plafonné à la consigne confort** du prochain créneau.
+
+  Une pièce non couplée se comporte comme sans EP.
+- **A25** : le couplage EP est **désactivé par défaut**. Il reste désactivé tant que la fonction « pièces » d'Energy Priority n'est pas publiée dans une release de l'amont `guillian77/ha-energy-priority`.
 
 ### Mode invité (`fork/guest/`)
 
@@ -89,10 +98,10 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 
 ## Tests et livraison
 
-- **A16** : chaque règle de comportement (A8–A14, A23, A24) a au moins un test. Cas obligatoires : réveil absent, passé, hors fenêtre, après la fin du créneau, plusieurs personnes dont une absente, redémarrage après la sonnerie, changement d'heure ; invité avec vacances actives, pièce vide et date de fin ; EP absent, refus, `unavailable`, accord ; chaud et froid ; priorité sans prévision ; fork non configuré = amont. L'heure est figée dans les tests.
+- **A16** : chaque règle de comportement (A8–A14, A23–A25) a au moins un test. Cas obligatoires : réveil absent, passé, hors fenêtre, après la fin du créneau, plusieurs personnes dont une absente, redémarrage après la sonnerie, changement d'heure ; invité avec vacances actives, pièce vide et date de fin ; couplage désactivé par défaut ; EP absent, refus, `unavailable`, accord ; préchauffage sans surplus ; stockage plafonné ; chaud et froid ; priorité sans prévision ; fork non configuré = amont. L'heure est figée dans les tests.
 - **A17** : une PR par changement. CI verte obligatoire (pytest avec couverture ≥ 95 %, ruff, mypy, contrôles frontend), `dev/check` en local. Review par un agent d'une autre famille que l'auteur.
 - **A18** : le fork suit **uniquement les releases publiées** par l'amont (ni `main`, ni pré-release). Un workflow quotidien `.github/workflows/fork-sync-upstream.yml` détecte une nouvelle release et ouvre **toujours** une PR à relire, même sans conflit. Rien n'est poussé directement sur `main` ni fusionné automatiquement. La PR est fusionnée par commit de merge (pas de squash), pour garder l'historique amont.
-- **A19** : releases manuelles par `.github/workflows/fork-release.yml`, tag `v<version amont>-antonin.<n>`. La version suffixée est écrite dans `manifest.json` et `const.VERSION` pendant le build seulement. L'archive est jointe **avant** publication (release non modifiable ensuite). Installation par HACS en dépôt personnalisé. Tous les workflows amont, CI comprise, sont désactivés dans les réglages GitHub, pas modifiés ; la CI du fork est `.github/workflows/fork-ci.yml` (mêmes contrôles).
+- **A19** : releases manuelles par `.github/workflows/fork-release.yml`, tag `v<version amont>-antonin.<n>`. La version suffixée est écrite dans `manifest.json` et `const.VERSION` pendant le build seulement. L'archive est jointe **avant** publication (release non modifiable ensuite). Installation par HACS en dépôt personnalisé. Les workflows amont sont désactivés dans les réglages GitHub, pas modifiés. Seuls `CI` et `Release` amont restent actifs, jusqu'à leur remplacement par `fork-ci.yml` (mêmes contrôles) et `fork-release.yml` ; ils sont alors désactivés. `Release` amont, qui joint l'archive après publication, est désactivé avant la première release du fork.
 - **A20** : bascule pièce par pièce. RoomMind pilote directement l'entité `climate` de la pièce en Full Control avec la sonde de température externe actuelle, **chaud et froid dès le début** (mode Auto, consignes chaud et froid séparées). Une pièce pilote d'abord ; ses automatisations calendrier sont désactivées (pas supprimées) pendant la validation.
 - **A21** : aucune PR, issue ou commentaire vers l'amont sans demande explicite de l'utilisateur.
 - **A23** : les réglages des ajouts (réveil, invité, priorité) se font dans le panneau RoomMind, réservé aux admins.
@@ -100,9 +109,10 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 
 ## Prérequis (utilisateur ou orchestrateur)
 
-- Activer les workflows GitHub Actions du fork.
-- Créer un token limité à ce dépôt avec le droit « workflows » (en plus de contenu et PR) et l'enregistrer comme secret Actions, avant la synchronisation amont.
-- Activer les releases non modifiables dans les réglages du dépôt avant la première release.
+- Fait : workflows GitHub Actions activés, workflows amont inutiles désactivés (A19).
+- **À faire (utilisateur)** : créer un token limité à ce dépôt avec le droit « workflows » (en plus de contenu et PR) et l'enregistrer comme secret Actions, avant la synchronisation amont.
+- Fait : releases non modifiables activées.
+- Avant d'activer le couplage EP : fonction publiée dans une release de l'amont `guillian77/ha-energy-priority` (A25).
 
 ## Décisions (ADR)
 
@@ -122,5 +132,8 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | ADR-012 | 2026-12-09 | Chaud et froid dès le début (A20, A24). | Même système été comme hiver. |
 | ADR-013 | 2026-12-09 | Amont : releases publiées seulement, toujours par PR (A18). Remplace la fusion quotidienne de `main`. | Tout code amont est relu avant d'entrer. |
 | ADR-014 | 2026-12-09 | Réglages des ajouts dans le panneau, admins seulement (A23). | Un seul endroit de configuration. |
+| ADR-015 | 2026-12-09 | Base du fork = release v2.1.0 (`a56683c`), pas le `main` amont (A18). | Partir d'un code publié. |
+| ADR-016 | 2026-12-09 | Configuration et données sensibles réservées aux admins ; pilotage des pièces existantes ouvert à tous les utilisateurs HA (S21). | Tout le foyer règle son confort sans pouvoir reconfigurer. |
+| ADR-017 | 2026-12-09 | Couplage EP désactivé par défaut jusqu'à sa publication par l'amont EP (A25). | Le fork EP n'est pas installé. |
 
 - **A22** : le code respecte les décisions ci-dessus ; un changement de décision passe par un nouvel ADR.
