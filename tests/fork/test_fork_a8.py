@@ -426,8 +426,8 @@ async def test_setup_entry_unload_failure_is_swallowed(hass, mock_config_entry):
 
 
 @pytest.mark.asyncio
-async def test_setup_entities_real_adapters_add_nothing(hass, mock_config_entry):
-    await _configured_fork(hass)
+async def test_setup_entities_real_adapters_add_nothing_without_configuration(hass, mock_config_entry):
+    """A8 : sans configuration du fork, aucune entite du fork n'est ajoutee."""
     add_entities = MagicMock()
     await async_setup_entities(hass, mock_config_entry, add_entities, "sensor")
     await async_setup_entities(hass, mock_config_entry, add_entities, "switch")
