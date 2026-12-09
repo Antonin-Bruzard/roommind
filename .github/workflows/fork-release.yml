@@ -152,6 +152,11 @@ jobs:
           TAG: ${{ needs.build.outputs.tag }}
         run: |
           set -euo pipefail
+          tags="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases" --jq '.[].tag_name')"
+          if grep -qxF "$TAG" <<<"$tags"; then
+            echo "release already exists for ${TAG}" >&2
+            exit 1
+          fi
           require_not_found() {
             local err
             if err="$("$@" 2>&1)"; then
@@ -165,10 +170,6 @@ jobs:
                 ;;
             esac
           }
-          if ! require_not_found gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}"; then
-            echo "release already exists for ${TAG}" >&2
-            exit 1
-          fi
           if ! require_not_found gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}"; then
             echo "tag already exists: ${TAG}" >&2
             exit 1
