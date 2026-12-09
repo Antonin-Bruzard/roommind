@@ -15,10 +15,18 @@ from typing import TYPE_CHECKING, cast
 import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.helpers import area_registry as ar
+from homeassistant.helpers.dispatcher import async_dispatcher_send
 from homeassistant.util import dt as dt_util
 
 from ..const import DOMAIN
-from .store import FORK_DATA_KEY, SECTION_GUEST, SECTION_WAKE, ForkStore, validate_section
+from .store import (
+    FORK_DATA_KEY,
+    SECTION_GUEST,
+    SECTION_WAKE,
+    SIGNAL_GUEST_UPDATED,
+    ForkStore,
+    validate_section,
+)
 
 if TYPE_CHECKING:
     from homeassistant.core import HomeAssistant
@@ -124,7 +132,12 @@ async def websocket_fork_config_set(
     except vol.Invalid:
         connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "Invalid fork configuration")
         return
-    connection.send_result(msg["id"], await store.async_set_section(section, config))
+    result = await store.async_set_section(section, config)
+    if section == SECTION_GUEST:
+        # L'interrupteur invite expose les chambres et la date de fin : il doit
+        # refleter la nouvelle configuration tout de suite.
+        async_dispatcher_send(hass, SIGNAL_GUEST_UPDATED)
+    connection.send_result(msg["id"], result)
 
 
 def async_register_fork_websocket_commands(hass: HomeAssistant) -> None:

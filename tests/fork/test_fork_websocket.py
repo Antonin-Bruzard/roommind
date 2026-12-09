@@ -127,6 +127,23 @@ async def test_set_guest_section(ws_hass, connection, fork_store):
 
 
 @pytest.mark.asyncio
+async def test_set_guest_section_refreshes_the_switch_attributes(ws_hass, connection, fork_store):
+    """config/set emet le signal qui met a jour les attributs de l'interrupteur."""
+    with patch("custom_components.roommind.fork.websocket.async_dispatcher_send") as send:
+        await _set(ws_hass, connection, _msg_set("guest", _guest_config()))
+
+    send.assert_called_once_with(ws_hass, fork_ws.SIGNAL_GUEST_UPDATED)
+
+
+@pytest.mark.asyncio
+async def test_set_wake_section_does_not_signal_guest(ws_hass, connection):
+    with patch("custom_components.roommind.fork.websocket.async_dispatcher_send") as send:
+        await _set(ws_hass, connection, _msg_set("wake", _wake_config()))
+
+    send.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_set_without_store(connection):
     hass = MagicMock()
     hass.data = {DOMAIN: {}}
