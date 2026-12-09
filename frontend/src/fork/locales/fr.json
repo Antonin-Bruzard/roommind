@@ -71,5 +71,7 @@
   "fork.wake.off_confirm": "Supprimer la configuration",
   "fork.wake.pending": "Enregistré, actif dans quelques secondes.",
   "fork.wake.preview.active_hint": "Le créneau confort du matin démarre à {time}.",
-  "fork.guest.pending": "Enregistré, actif dans quelques secondes."
+  "fork.guest.pending": "Enregistré, actif dans quelques secondes.",
+  "fork.wake.err.source_empty": "Source vide : choisissez un capteur ou supprimez la ligne.",
+  "fork.wake.err.source_invalid": "Cette source est déjà utilisée ou n’est pas un capteur."
 }

@@ -23,10 +23,16 @@ export interface RetainedWake {
   person: string;
 }
 
-/** The earliest retained wake-up among the given people (A10). */
+/** A person counts as present only when `person.*` is `home` (A9 rules the display too). */
+export function isHome(hass: HomeAssistant, entity: string): boolean {
+  return hass.states?.[entity]?.state === "home";
+}
+
+/** The earliest retained wake-up among the given people who are home (A10). */
 export function earliestWake(hass: HomeAssistant, persons: string[]): RetainedWake | null {
   let best: RetainedWake | null = null;
   for (const person of persons) {
+    if (!isHome(hass, person)) continue;
     const time = timestampState(hass, wakeSensorId(person));
     if (time && (!best || new Date(time) < new Date(best.time))) best = { time, person };
   }

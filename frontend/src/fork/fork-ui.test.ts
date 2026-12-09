@@ -269,7 +269,8 @@ describe("wake card", () => {
     const t = text(el);
     expect(t).toContain("Fix the fields in red.");
     expect(t).toContain("Nothing is saved while an error remains.");
-    expect(t).toContain("Choose at least one wake-up source.");
+    expect(t).toContain("Empty source");
+    expect(t).not.toContain("Choose at least one wake-up source.");
     expect(t).toContain("Between 15 and 240 minutes.");
     await vi.advanceTimersByTimeAsync(5000);
     expect(calls.some((c) => c.type === "roommind/fork/config/set")).toBe(false);
@@ -379,6 +380,59 @@ describe("wake card", () => {
     expect(picker.entityFilter({ attributes: { device_class: "timestamp" } })).toBe(true);
     expect(picker.entityFilter({ attributes: { next_alarms: [] } })).toBe(true);
     expect(picker.entityFilter({ attributes: { device_class: "temperature" } })).toBe(false);
+  });
+
+  test("a person who left after the wake-up was retained is ignored by banner and pill", async () => {
+    const states = baseStates();
+    states["person.personne_a"] = state("not_home", { friendly_name: "Personne A" });
+    const { hass } = makeHass({ admin: true, config: CONFIG, states });
+    const card = await mount<RsForkWakeCard>("rs-fork-wake-card", {
+      hass,
+      roomId: "piece_exemple",
+    });
+    expect(text(card)).not.toContain("Next wake-up used");
+    expect(text(card)).toContain("Away · wake-up ignored");
+    const pills = await mount<RsForkPills>("rs-fork-pills", { hass, areaId: "piece_exemple" });
+    expect(pills.shadowRoot!.querySelector(".pill.wake")).toBeNull();
+    // the sensor itself keeps its value
+    expect(
+      (states as Record<string, { state: string }>)[wakeSensorId("person.personne_a")].state,
+    ).toBe("2026-12-10T05:50:00+00:00");
+  });
+
+  test("a person in another zone is not present", async () => {
+    const states = baseStates();
+    states["person.personne_a"] = state("work", { friendly_name: "Personne A" });
+    const { hass } = makeHass({ admin: true, config: CONFIG, states });
+    const pills = await mount<RsForkPills>("rs-fork-pills", { hass, areaId: "piece_exemple" });
+    expect(pills.shadowRoot!.querySelector(".pill.wake")).toBeNull();
+  });
+
+  test("source errors: 'at least one' only when none is set; an empty second source says so", async () => {
+    const withSecondEmpty = structuredClone(CONFIG);
+    withSecondEmpty.wake.rooms.piece_exemple.persons[0].sources = ["sensor.telephone_a", ""];
+    const a = makeHass({ admin: true, config: withSecondEmpty, states: baseStates() });
+    const el = await mount<RsForkWakeCard>("rs-fork-wake-card", {
+      hass: a.hass,
+      roomId: "piece_exemple",
+    });
+    (el as unknown as { _dirty: boolean })._dirty = true;
+    el.requestUpdate();
+    await el.updateComplete;
+    expect(text(el)).toContain("Empty source");
+    expect(text(el)).not.toContain("Choose at least one wake-up source");
+    resetForkConfigCache();
+    const noneSet = structuredClone(CONFIG);
+    noneSet.wake.rooms.piece_exemple.persons[0].sources = [""];
+    const b = makeHass({ admin: true, config: noneSet, states: baseStates() });
+    const el2 = await mount<RsForkWakeCard>("rs-fork-wake-card", {
+      hass: b.hass,
+      roomId: "piece_exemple",
+    });
+    (el2 as unknown as { _dirty: boolean })._dirty = true;
+    el2.requestUpdate();
+    await el2.updateComplete;
+    expect(text(el2)).toContain("Choose at least one wake-up source");
   });
 
   test("the duration stepper stays within 15 to 240", async () => {
