@@ -691,9 +691,13 @@ class RoomMindRoomClimate(_RoomPerWrite, CoordinatorEntity, ClimateEntity):
         if until is not None:
             if until.tzinfo is None:
                 until = until.replace(tzinfo=dt_util.get_default_time_zone())
+            now = time.time()
             ts = until.timestamp()
-            if ts <= time.time():
+            if ts <= now:
                 raise ServiceValidationError("until must lie in the future")
+            # fork-hook: H11 (S19) - an explicit end is still an override duration
+            if ts > now + 24 * 3600:
+                raise ServiceValidationError("until must lie within 24 hours")
             return {"override_until": ts}
         return None
 
