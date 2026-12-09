@@ -51,8 +51,8 @@ DEFAULT_WINDOW_END = "11:00:00"
 #: Duree minimale de confort apres le reveil, en minutes (A9).
 DEFAULT_MIN_COMFORT_MINUTES = 60
 
-MIN_COMFORT_MINUTES = 1
-MAX_COMFORT_MINUTES = 24 * 60
+MIN_COMFORT_MINUTES = 15
+MAX_COMFORT_MINUTES = 240
 MAX_PERSONS_PER_ROOM = 20
 MAX_SOURCES_PER_PERSON = 10
 MAX_WAKE_ROOMS = 100
@@ -316,12 +316,27 @@ def _load_section(name: str, schema: Any, raw: Any) -> dict:
         return cast(dict, schema({}))
 
 
+def _clamp_stored_wake(raw: Any) -> Any:
+    """Ramene dans les bornes une duree minimale stockee hors bornes (sans rien effacer)."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("rooms"), dict):
+        return raw
+    rooms: dict = {}
+    for area_id, room in raw["rooms"].items():
+        value = room.get("min_comfort_minutes") if isinstance(room, dict) else None
+        if isinstance(value, int) and not isinstance(value, bool):
+            clamped = max(MIN_COMFORT_MINUTES, min(MAX_COMFORT_MINUTES, value))
+            rooms[area_id] = {**room, "min_comfort_minutes": clamped}
+        else:
+            rooms[area_id] = room
+    return {**raw, "rooms": rooms}
+
+
 def _load_sections(data: Any) -> dict:
     """Valide chaque section independamment (repli par section)."""
     if not isinstance(data, dict):
         raise vol.Invalid("fork configuration must be a mapping")
     return {
-        "wake": _load_section(SECTION_WAKE, WAKE_SECTION_SCHEMA, data.get(SECTION_WAKE)),
+        "wake": _load_section(SECTION_WAKE, WAKE_SECTION_SCHEMA, _clamp_stored_wake(data.get(SECTION_WAKE))),
         "guest": _load_section(SECTION_GUEST, GUEST_SECTION_SCHEMA, data.get(SECTION_GUEST)),
         "runtime": _load_section(SECTION_RUNTIME, RUNTIME_SCHEMA, data.get(SECTION_RUNTIME)),
     }

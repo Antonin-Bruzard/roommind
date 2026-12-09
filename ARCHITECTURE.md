@@ -28,7 +28,7 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 
 ## Points d'accroche dans le code amont
 
-- **A4** : seules les modifications ci-dessous sont permises dans les fichiers amont. Chacune porte le commentaire neutre `# fork-hook: Hn` (`//` en TypeScript). H1 à H9 tiennent en 10 lignes au plus et n'ont aucun effet quand la fonction est désactivée ; H10 et H11 sont des durcissements toujours actifs. Une nouvelle accroche exige un ADR.
+- **A4** : seules les modifications ci-dessous sont permises dans les fichiers amont. Chacune porte le commentaire neutre `# fork-hook: Hn` (`//` en TypeScript). H1 à H9 et H12 tiennent en 10 lignes au plus par fichier et n'ont aucun effet quand la fonction est désactivée ; H10 et H11 sont des durcissements toujours actifs. Une nouvelle accroche exige un ADR.
 
 | Id | Fichier | Rôle |
 |---|---|---|
@@ -43,6 +43,7 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | H9 | `SECURITY.md` | Grille du fork placée **avant** le texte amont, conservé intact. |
 | H10 | `websocket_api.py` | Appliquer les niveaux d'accès de S21. |
 | H11 | Fichiers amont concernés par S17 à S21 | Durcissement minimal, testé, sans changement de comportement pour des entrées valides. S20 pour `diagnostics.py` (ADR-018), S21 pour `switch.py` (ADR-019). |
+| H12 | `frontend/src/components/rs-room-detail.ts`, `components/room-detail/rs-room-hero.ts`, `card/roommind-room-card.ts`, `components/settings/settings-categories.ts`, `components/rs-settings.ts` | Insérer la carte réveil, les pastilles et la section invité du fork (ADR-020). Une insertion d'au plus 10 lignes par fichier, sans effet sans configuration. |
 
 - **A5** : aucun fichier amont n'est reformaté, renommé ou déplacé. `manifest.json` et `const.VERSION` gardent la version amont dans git (voir A19).
 
@@ -137,5 +138,6 @@ Le code amont garde ses propres conventions (`CONTRIBUTING.md`). Cette grille ne
 | ADR-017 | 2026-12-09 | Couplage EP désactivé par défaut jusqu'à sa publication par l'amont EP (A25). | Le fork EP n'est pas installé. |
 | ADR-018 | 2026-12-09 | H11 couvre aussi S20 pour `diagnostics.py` : l'export amont est durci sur place. | Les diagnostics HA sont un export public au même titre que S13. |
 | ADR-019 | 2026-12-09 | H11 couvre aussi S21 pour `switch.py` : vacances, contrôle global et automatisme des volets refusent un utilisateur non admin ; le switch d'activation d'une pièce reste ouvert. | Ces trois switches écrivent des réglages réservés aux admins (S21). |
+| ADR-020 | 2026-12-09 | H12 : le frontend du fork s'insère dans cinq fichiers amont (détail pièce, en-tête de pièce, carte, catégories et rendu des réglages), une insertion d'au plus 10 lignes par fichier, sans effet sans configuration. | H8 seul ne peut pas placer la carte réveil, les pastilles et la section invité aux endroits prévus par le design. |
 
 - **A22** : le code respecte les décisions ci-dessus ; un changement de décision passe par un nouvel ADR.

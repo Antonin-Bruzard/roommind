@@ -729,6 +729,8 @@ export class RsRoomDetail extends LitElement {
           @follow-device-setpoint-changed=${this._onFollowDeviceSetpointChanged}
         ></rs-schedule-settings>
       </rs-list-card>
+      <!-- fork-hook: H12 -->
+      <rs-fork-wake-card .hass=${this.hass} room-id=${this.area.area_id}></rs-fork-wake-card>
 
       <rs-list-card
         .heading=${localize("room.section.devices", l)}

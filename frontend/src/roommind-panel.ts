@@ -28,6 +28,7 @@ import "./components/schedule/rs-schedule-editor";
 import "./components/schedule/rs-schedule-overview";
 import type { RsScheduleEditor } from "./components/schedule/rs-schedule-editor";
 import "./components/shared/rs-icon-button";
+import "./fork"; // fork-hook: H8
 
 type TabId = "areas" | "analytics" | "schedules" | "settings";
 

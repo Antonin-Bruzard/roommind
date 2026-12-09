@@ -35,6 +35,7 @@ import {
   type QuickValue,
   type RoomTemps,
 } from "../utils/override";
+import "../fork/rs-fork-pills"; // fork-hook: H12
 import { refreshRooms, setFeedHass, subscribeRooms, type RoomsFeed } from "./rooms-feed";
 
 export interface RoomCardConfig {
@@ -258,6 +259,8 @@ export class RoomMindRoomCard extends LitElement {
               ? this._renderStatus(room, controlled)
               : html` <div class="hint">${localize("card.waiting", this._lang)}</div> `
           }
+          <!-- fork-hook: H12 -->
+          <rs-fork-pills .hass=${this.hass} area-id=${this._config.area ?? ""}></rs-fork-pills>
           <div class="controls">
             ${this._shown(this._config.hide_override) ? this._renderOverride(room) : nothing}
             ${this._renderMode(room)}
