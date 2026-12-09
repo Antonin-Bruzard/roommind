@@ -752,8 +752,8 @@ async def test_override_clear(ws_hass, store, connection):
 
 
 @pytest.mark.asyncio
-async def test_override_set_without_duration_permanent(ws_hass, store, connection):
-    """Setting override without duration creates a permanent override."""
+async def test_override_set_without_duration_is_bounded_to_a_day(ws_hass, store, connection):
+    """An override without an explicit duration ends at the latest after 24 h (S19)."""
     await store.async_load()
 
     save_msg = {
@@ -779,7 +779,8 @@ async def test_override_set_without_duration_permanent(ws_hass, store, connectio
     room = store.get_room("perm")
     assert room["override_heat"] == 24.0
     assert room["override_cool"] is None
-    assert room["override_until"] is None
+    assert room["override_until"] is not None
+    assert time.time() < room["override_until"] <= time.time() + 24 * 3600 + 1
     assert room["override_type"] == "custom"
 
 

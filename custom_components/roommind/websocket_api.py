@@ -220,7 +220,38 @@ _OVERRIDE_HOURS = vol.All(vol.Coerce(float), vol.Range(min=0, max=24, min_includ
 _USER_ROOM_FIELDS = frozenset({"climate_mode", "climate_control_enabled"})
 
 # fork-hook: H10 - presence data stays out of the reduced view served to a non-admin
-_PRESENCE_LIVE_FIELDS = frozenset({"presence_away", "occupancy_vacant"})
+_PRESENCE_LIVE_FIELDS = frozenset({"presence_away", "occupancy_vacant", "override_suppressed"})
+
+# fork-hook: H10 - what the card needs to display and pilot an existing room (S21)
+_USER_ROOM_VIEW_FIELDS = (
+    "area_id",
+    "display_name",
+    "devices",
+    "climate_mode",
+    "climate_control_enabled",
+    "is_outdoor",
+    "comfort_heat",
+    "comfort_cool",
+    "comfort_temp",
+    "eco_heat",
+    "eco_cool",
+    "eco_temp",
+    "schedules",
+)
+
+
+def _reduced_room_view(area_id: str, room_config: dict, live: dict) -> dict:
+    """Room data a non-admin may see: display and pilot state, never personal data."""
+    view = {key: room_config.get(key) for key in _USER_ROOM_VIEW_FIELDS}
+    view["area_id"] = area_id
+    # Devices only expose what the card needs to offer the right controls
+    view["devices"] = [
+        {"entity_id": d.get("entity_id", ""), "type": d.get("type", "")} for d in room_config.get("devices") or []
+    ]
+    view["schedules"] = [{"entity_id": s.get("entity_id", "")} for s in room_config.get("schedules") or []]
+    view["live"] = {k: v for k, v in live.items() if k not in _PRESENCE_LIVE_FIELDS}
+    return view
+
 
 _SETTINGS_SAVE_FIELDS = (
     "outdoor_temp_sensor",
@@ -392,7 +423,7 @@ async def websocket_list_rooms(
     boost_anchors = settings.get("boost_applied_at", {})
     # fork-hook: H10 - a non-admin only gets the reduced room view (state, no config, no presence)
     user = connection.user
-    is_admin = user is None or bool(user.is_admin)
+    is_admin = user is not None and bool(user.is_admin)
 
     # Build response: config + live state per room
     # Override fields are computed from the store (always up-to-date) rather
@@ -476,11 +507,8 @@ async def websocket_list_rooms(
         if is_admin:
             result[area_id] = room_data
         else:
-            # fork-hook: H10 - display and pilot state only: no room config, no presence
-            result[area_id] = {
-                "display_name": room_config.get("display_name", ""),
-                "live": {k: v for k, v in room_data["live"].items() if k not in _PRESENCE_LIVE_FIELDS},
-            }
+            # fork-hook: H10 - display and pilot state only: no personal data
+            result[area_id] = _reduced_room_view(area_id, room_config, room_data["live"])
 
     # Vacation state from settings
     vacation_until = settings.get("vacation_until")
@@ -499,6 +527,7 @@ async def websocket_list_rooms(
                 "server_time": time.time(),
                 "outdoor_temp": coordinator.outdoor_temp_effective if coordinator else None,
                 "outdoor_humidity": coordinator.outdoor_humidity if coordinator else None,
+                "climate_control_active": settings.get("climate_control_active", True),
             },
         )
         return
@@ -703,11 +732,16 @@ async def websocket_save_room(
         if key in msg:
             config[key] = msg[key]
 
-    # Non-admins (dashboard card) may change targets, mode and control of an existing room only
+    # Non-admins (dashboard card) may change mode and control of an existing room only
     user = connection.user
-    if (user is None or not user.is_admin) and (store.get_room(area_id) is None or set(config) - _USER_ROOM_FIELDS):
-        connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Only administrators can change this")
-        return
+    is_admin = user is not None and bool(user.is_admin)
+    if not is_admin:
+        if store.get_room(area_id) is None or set(config) - _USER_ROOM_FIELDS:
+            connection.send_error(msg["id"], websocket_api.ERR_UNAUTHORIZED, "Only administrators can change this")
+            return
+        if not config:
+            connection.send_error(msg["id"], websocket_api.ERR_INVALID_FORMAT, "No field to change")
+            return
 
     # Reject RoomMind's own entities to prevent self-assignment (#86)
     own_prefix = f"{DOMAIN}_"
@@ -744,7 +778,11 @@ async def websocket_save_room(
     if coordinator:
         await coordinator.async_room_added(room)
 
-    connection.send_result(msg["id"], {"room": room})
+    # fork-hook: H10 - a non-admin never gets the room config back
+    if is_admin:
+        connection.send_result(msg["id"], {"room": room})
+    else:
+        connection.send_result(msg["id"], {"success": True})
 
 
 async def _async_release_dropped_valves(

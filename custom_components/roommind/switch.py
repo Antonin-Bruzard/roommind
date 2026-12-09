@@ -7,13 +7,27 @@ from typing import Any
 
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
+from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, VACATION_SENTINEL_UNTIL
 from .coordinator import RoomMindCoordinator
 from .utils.area_utils import rooms_with_area
+
+
+async def _async_require_admin_for_user(hass: HomeAssistant, context: Context | None) -> None:
+    """Refuse a configuration write from a non-admin user; calls without a user stay allowed.
+
+    fork-hook: H11 (S21)
+    """
+    user_id = context.user_id if context is not None else None
+    if not user_id:
+        return
+    user = await hass.auth.async_get_user(user_id)
+    if user is None or not user.is_admin:
+        raise Unauthorized(context=context)
 
 
 def _create_room_switches(
@@ -72,12 +86,14 @@ class RoomMindCoverAutoSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Enable automatic cover control."""
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         store = self.coordinator.hass.data[DOMAIN]["store"]
         await store.async_update_room(self._area_id, {"covers_auto_enabled": True})
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Disable automatic cover control."""
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         store = self.coordinator.hass.data[DOMAIN]["store"]
         await store.async_update_room(self._area_id, {"covers_auto_enabled": False})
         await self.coordinator.async_request_refresh()
@@ -133,6 +149,7 @@ class RoomMindVacationSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         """Activate vacation mode with stored temp, no end date."""
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         store = self.coordinator.hass.data[DOMAIN]["store"]
         settings = store.get_settings()
         temp = settings.get("vacation_temp", 15.0)
@@ -146,6 +163,7 @@ class RoomMindVacationSwitch(CoordinatorEntity, SwitchEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Deactivate vacation mode."""
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         store = self.coordinator.hass.data[DOMAIN]["store"]
         await store.async_save_settings({"vacation_until": None})
         await self.coordinator.async_request_refresh()
@@ -169,11 +187,13 @@ class RoomMindGlobalClimateControlSwitch(CoordinatorEntity, SwitchEntity):
         return bool(store.get_settings().get("climate_control_active", True))
 
     async def async_turn_on(self, **kwargs: Any) -> None:
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         store = self.coordinator.hass.data[DOMAIN]["store"]
         await store.async_save_settings({"climate_control_active": True})
         await self.coordinator.async_request_refresh()
 
     async def async_turn_off(self, **kwargs: Any) -> None:
+        await _async_require_admin_for_user(self.coordinator.hass, self._context)
         store = self.coordinator.hass.data[DOMAIN]["store"]
         await store.async_save_settings({"climate_control_active": False})
         await self.coordinator.async_request_refresh()

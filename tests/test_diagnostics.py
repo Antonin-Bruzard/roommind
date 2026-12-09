@@ -259,21 +259,49 @@ async def test_diagnostics_never_exports_personal_data(hass, mock_config_entry):
         "mold_prevention_notify_targets": [{"entity_id": "notify.phone"}],
     }
     store.get_rooms.return_value = {
-        "room_a": {"presence_persons": ["person.ghost"], "occupancy_sensors": ["binary_sensor.motion"]}
+        "room_a": {
+            "presence_persons": ["person.ghost"],
+            "occupancy_sensors": ["binary_sensor.motion"],
+            "override_home_seen": True,
+        }
     }
+    history = MagicMock()
+    history.read_detail = MagicMock(
+        return_value=[
+            {
+                "timestamp": "1",
+                "room_temp": "20",
+                "target_reason": "vacation",
+                "occupancy": "True",
+                "model_occupancy": "True",
+            }
+        ]
+    )
+    coordinator = _make_coordinator(
+        rooms={"room_a": {"target_reason": "away", "q_occupancy": 0.5, "override_suppressed": True}},
+        history_store=history,
+    )
 
     hass.states.get = MagicMock(return_value=None)
-    hass.data[DOMAIN] = {"store": store}
+    hass.data[DOMAIN] = {"store": store, "coordinator": coordinator}
 
     result = await async_get_config_entry_diagnostics(hass, mock_config_entry)
     flat = str(result)
     assert "person." not in flat
     assert "notify." not in flat
+    assert "vacation" not in flat
     for key in ("presence_enabled", "presence_persons", "vacation_until", "vacation_temp"):
         assert key not in result["settings"]
         assert key not in result["rooms"]["room_a"]["config"]
     assert "occupancy_sensors" not in result["rooms"]["room_a"]["config"]
-    assert "presence_away" not in result["rooms"]["room_a"]["live"]
+    assert "override_home_seen" not in result["rooms"]["room_a"]["config"]
+    live = result["rooms"]["room_a"]["live"]
+    for key in ("presence_away", "q_occupancy", "override_suppressed", "target_reason"):
+        assert key not in live
+    for row in result["history_48h"]["room_a"]:
+        assert "target_reason" not in row
+        assert "occupancy" not in row
+        assert "model_occupancy" not in row
 
 
 @pytest.mark.asyncio

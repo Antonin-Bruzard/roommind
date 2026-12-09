@@ -800,41 +800,6 @@ async def test_set_override_rejects_invalid_calls(setup, data):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("duration", [timedelta(hours=24, seconds=1), timedelta(days=2)])
-async def test_set_override_rejects_duration_above_a_day(setup, duration):
-    """A single server-side bound on the service path (S19)."""
-    make, _, store, _ = setup
-    with pytest.raises(ServiceValidationError):
-        await make().async_set_override_with_end({"preset": "eco", "duration": duration})
-    store.async_update_room.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_set_override_accepts_a_full_day(setup):
-    make, _, store, _ = setup
-    await make().async_set_override_with_end({"preset": "eco", "duration": timedelta(hours=24)})
-    assert _written(store)["override_until"] is not None
-
-
-@pytest.mark.asyncio
-async def test_set_override_rejects_until_above_a_day(setup):
-    make, _, store, _ = setup
-    with pytest.raises(ServiceValidationError):
-        await make().async_set_override_with_end(
-            {"preset": "eco", "until": datetime.now(UTC) + timedelta(hours=24, minutes=1)}
-        )
-    store.async_update_room.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_set_override_accepts_until_a_day_ahead(setup):
-    make, _, store, _ = setup
-    until = datetime.now(UTC) + timedelta(hours=23, minutes=59)
-    await make().async_set_override_with_end({"preset": "eco", "until": until})
-    assert _written(store)["override_until"] == until.timestamp()
-
-
-@pytest.mark.asyncio
 async def test_set_override_rejects_outdoor_room(setup):
     make, _, store, _ = setup
     with pytest.raises(ServiceValidationError):

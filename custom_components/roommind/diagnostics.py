@@ -41,9 +41,12 @@ _PRIVATE_SETTINGS_KEYS = frozenset(
         "mold_prevention_notify_targets",
     }
 )
-_PRIVATE_ROOM_KEYS = frozenset({"presence_persons", "occupancy_sensors", "ignore_presence"})
-_PRIVATE_LIVE_KEYS = frozenset({"presence_away", "occupancy_vacant"})
-HISTORY_48H_FIELDS = [f for f in DETAIL_FIELDS if f not in ("occupancy", "model_occupancy")]
+_PRIVATE_ROOM_KEYS = frozenset({"presence_persons", "occupancy_sensors", "ignore_presence", "override_home_seen"})
+_PRIVATE_LIVE_KEYS = frozenset(
+    {"presence_away", "occupancy_vacant", "q_occupancy", "override_suppressed", "target_reason"}
+)
+# fork-hook: H11 (S20) - the reason column names vacation and away; it stays out of the export
+HISTORY_48H_FIELDS = [f for f in DETAIL_FIELDS if f not in ("occupancy", "model_occupancy", "target_reason")]
 
 
 def _redact_settings(settings: dict) -> dict:
@@ -480,3 +483,4 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
         # Live AC sensor offsets {entity: {"heat"|"cool"|"idle": [offset K, readings]}}; settings hold the last save
         "ac_head_offsets": (coordinator._head_offsets.get_state() if coordinator is not None else {}),
     }
+    # fork-hook: H11 (S20) - personal data (presence, vacation, wake, notify) is not part of this export

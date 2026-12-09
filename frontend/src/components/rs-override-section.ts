@@ -8,8 +8,7 @@ import { tempRowStyles } from "../styles/temp-row-styles";
 import { tempRow } from "./shared/temp-row";
 import {
   NO_OVERRIDE,
-  OVERRIDE_DURATIONS_H,
-  OVERRIDE_PERMANENT_H,
+  OVERRIDE_PANEL_HOURS,
   QUICK_OVERRIDE_FALLBACK_H,
   isInvalidBand,
   liveOverride,
@@ -25,7 +24,6 @@ import "./shared/rs-segmented";
 
 type Choice = "schedule" | OverrideType;
 const UNTIL_CHANGE = "next";
-const PERMANENT = "perm";
 /** How long an optimistic state waits for the poll to confirm it. */
 const OPTIMISTIC_TIMEOUT_MS = 15000;
 
@@ -166,7 +164,7 @@ export class RsOverrideSection extends LitElement {
 
   private _renderPending(type: OverrideType) {
     const l = this.language;
-    const options: RsSegmentOption[] = OVERRIDE_DURATIONS_H.map((h) => ({
+    const options: RsSegmentOption[] = OVERRIDE_PANEL_HOURS.map((h) => ({
       value: String(h),
       label: formatHours(h, l),
     }));
@@ -177,7 +175,6 @@ export class RsOverrideSection extends LitElement {
         label: localize("detail.override.until_change", l, { time: formatClock(next, l) }),
       });
     }
-    options.push({ value: PERMANENT, label: localize("hero.permanent", l) });
     return html`
       ${type === "custom" ? this._renderCustomInputs() : nothing}
       <div class="qlabel">${localize("detail.override.duration", l)}</div>
@@ -250,7 +247,6 @@ export class RsOverrideSection extends LitElement {
     e.stopPropagation();
     const v = e.detail.value;
     if (v === UNTIL_CHANGE) this._onOverrideActivate(QUICK_OVERRIDE_FALLBACK_H, true);
-    else if (v === PERMANENT) this._onOverrideActivate(OVERRIDE_PERMANENT_H);
     else this._onOverrideActivate(Number(v));
   }
 
