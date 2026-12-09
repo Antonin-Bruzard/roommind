@@ -36,11 +36,11 @@ _save_room = websocket_save_room.__wrapped__
 _delete_room = websocket_delete_room.__wrapped__.__wrapped__
 _override_set = websocket_override_set.__wrapped__
 _override_clear = websocket_override_clear.__wrapped__
-_get_settings = websocket_get_settings.__wrapped__
+_get_settings = websocket_get_settings.__wrapped__.__wrapped__
 _save_settings = websocket_save_settings.__wrapped__.__wrapped__
 _thermal_reset = websocket_thermal_reset.__wrapped__.__wrapped__
 _thermal_reset_all = websocket_thermal_reset_all.__wrapped__.__wrapped__
-_get_analytics = websocket_get_analytics.__wrapped__
+_get_analytics = websocket_get_analytics.__wrapped__.__wrapped__
 _get_diagnostics = websocket_get_diagnostics.__wrapped__.__wrapped__
 _covers_clear_override = websocket_covers_clear_override.__wrapped__
 
@@ -3187,7 +3187,7 @@ async def test_get_diagnostics_returns_full_structure(ws_hass, store, connection
     assert "settings" in result
     assert "rooms" in result
     assert "outdoor" in result
-    assert "presence" in result
+    assert "presence" not in result  # personal data stays out of exports (S20)
     assert result["integration"]["domain"] == "roommind"
 
 
@@ -4185,17 +4185,16 @@ def user_connection(connection):
 
 
 @pytest.mark.asyncio
-async def test_non_admin_saves_what_the_card_changes(ws_hass, store, user_connection):
-    """Targets, climate mode and control of an existing room stay open for the dashboard card."""
+async def test_non_admin_switches_mode_and_control_of_an_existing_room(ws_hass, store, user_connection):
+    """Climate mode and on/off of an existing room stay open for every HA user (S21)."""
     await store.async_load()
     await store.async_save_room("living", {"thermostats": ["climate.living"]})
+    before = dict(store.get_room("living"))
 
     msg = {
         "id": 5,
         "type": "roommind/rooms/save",
         "area_id": "living",
-        "comfort_heat": 22.0,
-        "eco_cool": 28.0,
         "climate_mode": "heat_only",
         "climate_control_enabled": False,
     }
@@ -4203,9 +4202,9 @@ async def test_non_admin_saves_what_the_card_changes(ws_hass, store, user_connec
 
     user_connection.send_error.assert_not_called()
     room = store.get_room("living")
-    assert room["comfort_heat"] == 22.0
     assert room["climate_mode"] == "heat_only"
     assert room["climate_control_enabled"] is False
+    assert room["comfort_heat"] == before["comfort_heat"]
 
 
 @pytest.mark.asyncio
@@ -4214,6 +4213,8 @@ async def test_non_admin_saves_what_the_card_changes(ws_hass, store, user_connec
     [
         {"ventilation_entity": "switch.anything"},
         {"devices": []},
+        {"comfort_heat": 22.0},
+        {"eco_temp": 18.0},
         {"comfort_heat": 22.0, "window_sensors": ["binary_sensor.w"]},
     ],
 )

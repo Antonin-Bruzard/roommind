@@ -800,6 +800,23 @@ async def test_set_override_rejects_invalid_calls(setup, data):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("duration", [timedelta(hours=24, seconds=1), timedelta(days=2)])
+async def test_set_override_rejects_duration_above_a_day(setup, duration):
+    """A single server-side bound on the service path (S19)."""
+    make, _, store, _ = setup
+    with pytest.raises(ServiceValidationError):
+        await make().async_set_override_with_end({"preset": "eco", "duration": duration})
+    store.async_update_room.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_set_override_accepts_a_full_day(setup):
+    make, _, store, _ = setup
+    await make().async_set_override_with_end({"preset": "eco", "duration": timedelta(hours=24)})
+    assert _written(store)["override_until"] is not None
+
+
+@pytest.mark.asyncio
 async def test_set_override_rejects_outdoor_room(setup):
     make, _, store, _ = setup
     with pytest.raises(ServiceValidationError):

@@ -25,10 +25,35 @@ _ROOM_ENTITY_KEYS = (
     "schedule_selector_entity",
     "cover_schedule_selector_entity",
 )
-# Exports end up in public issues: no person entities, no timing of occupancy.
-_ROOM_ENTITY_LIST_KEYS = ("window_sensors", "occupancy_sensors", "covers")
+# fork-hook: H11 (S20) - exports end up in public issues: no person, presence, vacation or notify data.
+_ROOM_ENTITY_LIST_KEYS = ("window_sensors", "covers")
 _PRIVATE_DEVICE_CLASSES = ("occupancy", "presence", "motion")
-HISTORY_48H_FIELDS = [f for f in DETAIL_FIELDS if f != "occupancy"]
+_PRIVATE_SETTINGS_KEYS = frozenset(
+    {
+        "presence_enabled",
+        "presence_persons",
+        "presence_away_action",
+        "presence_clears_override",
+        "presence_ends_override",
+        "vacation_temp",
+        "vacation_until",
+        "mold_notification_targets",
+        "mold_prevention_notify_targets",
+    }
+)
+_PRIVATE_ROOM_KEYS = frozenset({"presence_persons", "occupancy_sensors", "ignore_presence"})
+_PRIVATE_LIVE_KEYS = frozenset({"presence_away", "occupancy_vacant"})
+HISTORY_48H_FIELDS = [f for f in DETAIL_FIELDS if f not in ("occupancy", "model_occupancy")]
+
+
+def _redact_settings(settings: dict) -> dict:
+    """Drop the personal keys from the settings export."""
+    return {k: v for k, v in settings.items() if k not in _PRIVATE_SETTINGS_KEYS}
+
+
+def _redact_room_config(config: dict) -> dict:
+    """Drop the personal keys from a room config export."""
+    return {k: v for k, v in config.items() if k not in _PRIVATE_ROOM_KEYS}
 
 
 def _build_model_info(estimator: Any) -> dict[str, Any]:
@@ -138,14 +163,15 @@ def _build_entity_states(hass: HomeAssistant, config: dict) -> dict[str, dict[st
             result[eid] = {"state": "not_found"}
             continue
         device_class = state.attributes.get("device_class")
-        entry = {
+        # fork-hook: H11 (S20) - no presence or occupancy state in an export
+        if device_class in _PRIVATE_DEVICE_CLASSES:
+            continue
+        result[eid] = {
             "state": state.state,
             "unit": state.attributes.get("unit_of_measurement"),
             "device_class": device_class,
+            "age_s": round(now - state.last_changed.timestamp()),
         }
-        if device_class not in _PRIVATE_DEVICE_CLASSES:
-            entry["age_s"] = round(now - state.last_changed.timestamp())
-        result[eid] = entry
     return result
 
 
@@ -277,12 +303,13 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
             "override_active": False,
             "mpc_active": False,
             "confidence": None,
-            "presence_away": False,
             "force_off": False,
             "n_observations": 0,
         }
-        live_diag.update({k: v for k, v in live.items() if k not in ("area_id", "current_temp_raw")})
-        live_diag["ignore_presence"] = config.get("ignore_presence", False)
+        # fork-hook: H11 (S20) - presence fields never leave the instance
+        live_diag.update(
+            {k: v for k, v in live.items() if k not in ("area_id", "current_temp_raw", *_PRIVATE_LIVE_KEYS)}
+        )
 
         # Sensor entity availability
         temp_sensor_id = config.get("temperature_sensor", "")
@@ -336,7 +363,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
                     live_diag["schedule_state"] = ss.state if ss else "not_found"
 
         room_diag: dict[str, Any] = {
-            "config": dict(config),
+            "config": _redact_room_config(config),
             "live": live_diag,
         }
 
@@ -442,7 +469,7 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
             "latitude": round(hass.config.latitude),
             "longitude": round(hass.config.longitude),
         },
-        "settings": {"control_mode": DEFAULT_CONTROL_MODE, **settings},
+        "settings": {"control_mode": DEFAULT_CONTROL_MODE, **_redact_settings(settings)},
         "rooms": rooms_diag,
         "outdoor": outdoor,
         "recent_history": recent_history,
@@ -452,12 +479,4 @@ async def async_get_config_entry_diagnostics(hass: HomeAssistant, config_entry: 
         "coil_dry_state": (coordinator._coil_dry_manager.get_state() if coordinator is not None else {}),
         # Live AC sensor offsets {entity: {"heat"|"cool"|"idle": [offset K, readings]}}; settings hold the last save
         "ac_head_offsets": (coordinator._head_offsets.get_state() if coordinator is not None else {}),
-        "presence": {
-            "enabled": settings.get("presence_enabled", False),
-            "persons": settings.get("presence_persons", []),
-            "person_states": {
-                pid: (s.state if (s := hass.states.get(pid)) else "unavailable")
-                for pid in settings.get("presence_persons", [])
-            },
-        },
     }

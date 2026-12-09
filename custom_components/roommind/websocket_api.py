@@ -213,19 +213,14 @@ _ROOM_SAVE_FIELDS = (
 # Same limits as the room climate entity; also turns away nan/inf
 _TARGET_TEMP = vol.All(vol.Coerce(float), vol.Range(min=MIN_TARGET_TEMP, max=MAX_TARGET_TEMP))
 
-# What the dashboard card saves; the only room fields a non-admin may send
-_USER_ROOM_FIELDS = frozenset(
-    {
-        "comfort_temp",
-        "eco_temp",
-        "comfort_heat",
-        "comfort_cool",
-        "eco_heat",
-        "eco_cool",
-        "climate_mode",
-        "climate_control_enabled",
-    }
-)
+# fork-hook: H11 (S19) - an override duration in hours, finite, above zero and at most a day.
+_OVERRIDE_HOURS = vol.All(vol.Coerce(float), vol.Range(min=0, max=24, min_included=False))
+
+# fork-hook: H10 - the only room fields a non-admin may send (existing rooms only)
+_USER_ROOM_FIELDS = frozenset({"climate_mode", "climate_control_enabled"})
+
+# fork-hook: H10 - presence data stays out of the reduced view served to a non-admin
+_PRESENCE_LIVE_FIELDS = frozenset({"presence_away", "occupancy_vacant"})
 
 _SETTINGS_SAVE_FIELDS = (
     "outdoor_temp_sensor",
@@ -395,6 +390,9 @@ async def websocket_list_rooms(
     settings = store.get_settings()
     learning_disabled = set(settings.get("learning_disabled_rooms", []))
     boost_anchors = settings.get("boost_applied_at", {})
+    # fork-hook: H10 - a non-admin only gets the reduced room view (state, no config, no presence)
+    user = connection.user
+    is_admin = user is None or bool(user.is_admin)
 
     # Build response: config + live state per room
     # Override fields are computed from the store (always up-to-date) rather
@@ -475,11 +473,35 @@ async def websocket_list_rooms(
             "price_shift_cool": live.get("price_shift_cool", 0.0),
             "recent_temps": coordinator.recent_temps.get(area_id) if coordinator else [],
         }
-        result[area_id] = room_data
+        if is_admin:
+            result[area_id] = room_data
+        else:
+            # fork-hook: H10 - display and pilot state only: no room config, no presence
+            result[area_id] = {
+                "display_name": room_config.get("display_name", ""),
+                "live": {k: v for k, v in room_data["live"].items() if k not in _PRESENCE_LIVE_FIELDS},
+            }
 
     # Vacation state from settings
     vacation_until = settings.get("vacation_until")
     vacation_active = bool(vacation_until and time.time() < vacation_until)
+
+    # fork-hook: H10 - global settings and presence stay admin-only
+    if not is_admin:
+        connection.send_result(
+            msg["id"],
+            {
+                "rooms": result,
+                "rooms_without_area": [
+                    {"area_id": area_id, "display_name": room.get("display_name", "")}
+                    for area_id, room in rooms_without_area(hass, stored).items()
+                ],
+                "server_time": time.time(),
+                "outdoor_temp": coordinator.outdoor_temp_effective if coordinator else None,
+                "outdoor_humidity": coordinator.outdoor_humidity if coordinator else None,
+            },
+        )
+        return
 
     connection.send_result(
         msg["id"],
@@ -860,7 +882,8 @@ async def async_resume_room(hass: HomeAssistant, area_id: str) -> None:
         vol.Required("override_type"): vol.In(OVERRIDE_TYPES),
         vol.Optional("heat"): _TARGET_TEMP,
         vol.Optional("cool"): _TARGET_TEMP,
-        vol.Optional("duration"): vol.Coerce(float),  # hours (omit or 0 for permanent)
+        # fork-hook: H11 (S19) - hours; omit for permanent, a sent value must be within (0, 24]
+        vol.Optional("duration"): _OVERRIDE_HOURS,
         # Until the active schedule's next block boundary; `duration` is the fallback without one
         vol.Optional("until_schedule_change", default=False): bool,
     }
@@ -970,6 +993,8 @@ async def websocket_override_clear(
 # ---------------------------------------------------------------------------
 
 
+# fork-hook: H10 - settings hold presence and other personal data
+@websocket_api.require_admin
 @websocket_api.websocket_command({vol.Required("type"): "roommind/settings/get"})
 @websocket_api.async_response
 async def websocket_get_settings(
@@ -1190,6 +1215,8 @@ async def websocket_save_settings(
 # ---------------------------------------------------------------------------
 
 
+# fork-hook: H10 - history and analytics are admin-only (S21)
+@websocket_api.require_admin
 @websocket_api.websocket_command(
     {
         vol.Required("type"): "roommind/analytics/get",
