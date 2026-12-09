@@ -6,10 +6,12 @@ import math
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from homeassistant.const import UnitOfTemperature
 
 from custom_components.roommind.const import MODE_IDLE
 from custom_components.roommind.managers.device_setpoint_tracker import _as_float
 from custom_components.roommind.managers.weather_manager import WeatherManager
+from custom_components.roommind.utils.temp_utils import celsius_to_ha_temp
 from tests.coordinator.conftest import SAMPLE_ROOM, _create_coordinator, _make_store_mock, make_mock_states_get
 
 # ---------------------------------------------------------------------------
@@ -339,3 +341,36 @@ async def test_absurd_adopted_setpoint_is_ignored(hass, mock_config_entry):
 
     assert result is room
     assert "override_heat" not in result
+
+
+@pytest.mark.asyncio
+async def test_unusable_device_limits_use_ha_defaults_in_fahrenheit(hass, mock_config_entry):
+    """F1: on a °F install the HA defaults are converted, not sent as 7/35 °F."""
+    hass.config.units.temperature_unit = UnitOfTemperature.FAHRENHEIT
+    attrs = _climate_attrs(min_temp=math.nan, max_temp="hot")
+
+    def states_get(entity_id):
+        return make_mock_states_get(
+            temp="18.0",
+            humidity="55.0",
+            outdoor_temp="5.0",
+            extra={"climate.living_room": ("heat", attrs)},
+        )(entity_id)
+
+    coord = _coordinator_with_states(hass, mock_config_entry, states_get)
+    await coord._async_update_data()
+
+    low = celsius_to_ha_temp(hass, 7.0)
+    high = celsius_to_ha_temp(hass, 35.0)
+    values = _sent_temperatures(hass)
+    assert values, "the room should still be controlled"
+    for value in values:
+        assert math.isfinite(value)
+        assert low - 0.5 <= value <= high + 0.5, f"setpoint {value} °F outside the converted HA defaults"
+
+
+def test_device_limit_range_rejects_implausible_pair(hass):
+    from custom_components.roommind.control.mpc_controller import device_limit_ha
+
+    assert device_limit_ha({"min_temp": 200, "max_temp": 250}, "min_temp") is None
+    assert device_limit_ha({"min_temp": 200, "max_temp": 250}, "max_temp") is None

@@ -304,12 +304,14 @@ def _snap_to_step(value: float, step: float | None) -> float:
     return round(round(value / step) * step, 2)
 
 
-#: Broad plausible range for a device limit in HA display units (°C or °F).
-_DEVICE_LIMIT_ABS_MIN = -100.0
-_DEVICE_LIMIT_ABS_MAX = 300.0
-#: Home Assistant's default climate range, used when a device reports an unusable limit.
-_HA_DEFAULT_MIN_TEMP = 7.0
-_HA_DEFAULT_MAX_TEMP = 35.0
+#: Plausible range for a device limit in HA display units. Covers °C and °F
+#: (about -60…130 °F) without accepting clearly broken values.
+_DEVICE_LIMIT_ABS_MIN = -60.0
+_DEVICE_LIMIT_ABS_MAX = 130.0
+#: Home Assistant's default climate range in °C, used when a device reports an
+#: unusable limit (converted to the HA unit before use).
+_HA_DEFAULT_MIN_TEMP_C = 7.0
+_HA_DEFAULT_MAX_TEMP_C = 35.0
 
 
 def _validated_device_number(
@@ -3428,21 +3430,19 @@ class MPCController:
         Returns None when a value cannot be made usable, so the caller skips the send.
         """
         limits: dict[str, float] = {}
-        invalid_limit = False
         if state is not None:
+            # fork-hook: H11 — fallback to the HA default *in the HA unit*, and only
+            # for the limit that is unusable (S18, F1).
+            fallbacks = {
+                "min_temp": celsius_to_ha_temp(self.hass, _HA_DEFAULT_MIN_TEMP_C),
+                "max_temp": celsius_to_ha_temp(self.hass, _HA_DEFAULT_MAX_TEMP_C),
+            }
             for name in ("min_temp", "max_temp"):
                 raw = state.attributes.get(name)
                 if raw is None:
                     continue
                 bound = device_limit_ha(state.attributes, name)
-                if bound is None:
-                    invalid_limit = True
-                else:
-                    limits[name] = bound
-        if invalid_limit:
-            # fork-hook: H11 — unusable device limit falls back to the HA default range (S18)
-            limits["min_temp"] = _HA_DEFAULT_MIN_TEMP
-            limits["max_temp"] = _HA_DEFAULT_MAX_TEMP
+                limits[name] = fallbacks[name] if bound is None else bound
         result = dict(data)
         for key in ("temperature", "target_temp_low", "target_temp_high"):
             if key not in result or result[key] is None:
