@@ -21,6 +21,16 @@ from custom_components.roommind.fork.logic import wake as logic
 from custom_components.roommind.fork.store import SECTION_WAKE
 from custom_components.roommind.fork.wake import RoomMindWakeSensor
 
+
+@pytest.fixture(autouse=True)
+def _fixed_utc_timezone():
+    """Heure figee : fuseau local HA = UTC, sauf test DST explicite (A16)."""
+    original = dt_util.get_default_time_zone()
+    dt_util.set_default_time_zone(UTC_TZ)
+    yield
+    dt_util.set_default_time_zone(original)
+
+
 AREA = "piece_exemple"
 PERSON_A = "person.personne_a"
 PERSON_B = "person.personne_b"
