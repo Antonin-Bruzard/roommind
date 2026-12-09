@@ -26,6 +26,7 @@ concurrency:
 jobs:
   build:
     name: Build archive
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -34,6 +35,8 @@ jobs:
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -46,14 +49,8 @@ jobs:
           INPUT_N: ${{ inputs.n }}
         run: |
           set -euo pipefail
-          case "$INPUT_N" in
-            '' | *[!0-9]*)
-              echo "n must be a positive integer" >&2
-              exit 1
-              ;;
-          esac
-          if [ "$INPUT_N" -le 0 ]; then
-            echo "n must be greater than 0" >&2
+          if ! printf '%s' "$INPUT_N" | grep -Eq '^[1-9][0-9]{0,5}$'; then
+            echo "n must be an integer between 1 and 999999" >&2
             exit 1
           fi
           base="$(python3 -c 'import json; print(json.load(open("custom_components/roommind/manifest.json"))["version"])')"
@@ -95,13 +92,18 @@ jobs:
           const_path = "custom_components/roommind/const.py"
           with open(const_path, encoding="utf-8") as handle:
               text = handle.read()
-          text = re.sub(
+          text, count = re.subn(
               r'^VERSION = ".*"$',
               f'VERSION = "{version}"',
               text,
               count=1,
               flags=re.MULTILINE,
           )
+          if count != 1:
+              raise SystemExit(
+                  "expected exactly one VERSION assignment in const.py, "
+                  f"found {count}"
+              )
           with open(const_path, "w", encoding="utf-8") as handle:
               handle.write(text)
           PY
@@ -110,13 +112,13 @@ jobs:
         run: |
           set -euo pipefail
           cd custom_components/roommind
-          zip -r ../../roommind.zip . -x "__pycache__/*"
+          zip -r ../../roommind.zip . -x "*__pycache__/*"
 
       - name: Verify archive contents
         run: |
           set -euo pipefail
           for bundle in frontend/roommind-panel.js frontend/roommind-card.js; do
-            if ! unzip -l roommind.zip | grep -Fq "$bundle"; then
+            if ! unzip -Z1 roommind.zip | grep -qx "$bundle"; then
               echo "missing from archive: ${bundle}" >&2
               exit 1
             fi
@@ -133,6 +135,7 @@ jobs:
   publish:
     name: Publish release
     needs: build
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -142,6 +145,21 @@ jobs:
         with:
           name: roommind-zip
           path: .
+
+      - name: Check tag is free
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.build.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release already exists for ${TAG}" >&2
+            exit 1
+          fi
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${TAG}" >/dev/null 2>&1; then
+            echo "tag already exists: ${TAG}" >&2
+            exit 1
+          fi
 
       - name: Create draft release
         env:
