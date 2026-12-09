@@ -440,3 +440,23 @@ async def test_own_commands_through_the_service_bus_are_never_taken_over(hass, m
         heated = heated or trv.state == "heat"
     assert heated
     store.async_update_room.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_adopted_setpoint_returns_the_bounded_end(hass, mock_config_entry):
+    """The cycle that adopts a device setpoint already sees the 24 h bound (S19)."""
+    coordinator, store, clock = _setup(hass, mock_config_entry, FOLLOW_ROOM)
+    store.async_update_room.return_value = {
+        **FOLLOW_ROOM,
+        "override_heat": 28.0,
+        "override_cool": 28.0,
+        "override_type": "custom",
+        "override_until": time.time() + 24 * 3600,
+    }
+    _devices(hass, **{TRV: ("heat", {"temperature": 26.0, "target_temp_step": 0.5})})
+    await _cycle(coordinator, clock)
+    _devices(hass, **{TRV: ("heat", {"temperature": 28.0, "target_temp_step": 0.5})})
+    room = await _cycle(coordinator, clock)
+
+    assert room["override_active"] is True
+    assert room["override_until"] is not None

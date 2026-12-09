@@ -98,10 +98,11 @@ def test_entity_states_cover_every_referenced_entity(hass):
         result = _build_entity_states(hass, room)
     assert result["sensor.t"] == {"state": "21.3", "unit": "°C", "device_class": "temperature", "age_s": 60}
     assert result["binary_sensor.win"]["device_class"] == "window"
-    assert result["binary_sensor.gone"] == {"state": "not_found"}
     assert "schedule.plan" in result
     assert "" not in result
-    assert "age_s" not in result["binary_sensor.motion"]  # no occupancy timing in public exports
+    # Occupancy and presence outlets never reach a public export
+    assert "binary_sensor.motion" not in result
+    assert "binary_sensor.gone" not in result
     assert "person.someone" not in result
 
 
@@ -129,7 +130,14 @@ async def test_room_has_full_model_schedule_blocks_and_entities(hass, mock_confi
 @pytest.mark.asyncio
 async def test_history_48h_has_all_columns_and_is_capped(hass, mock_config_entry):
     rows = [
-        {"timestamp": str(i), "room_temp": "20.0", "mode": "idle", "device_setpoint": "21", "occupancy": "True"}
+        {
+            "timestamp": str(i),
+            "room_temp": "20.0",
+            "mode": "idle",
+            "device_setpoint": "21",
+            "occupancy": "True",
+            "model_occupancy": "True",
+        }
         for i in range(1500)
     ]
     history = MagicMock()
@@ -142,6 +150,7 @@ async def test_history_48h_has_all_columns_and_is_capped(hass, mock_config_entry
     assert hist[-1]["timestamp"] == "1499"
     assert hist[0]["device_setpoint"] == "21"
     assert "occupancy" not in hist[0]
+    assert "model_occupancy" not in hist[0]
     assert len(result["recent_history"]["room_a"]) == 240  # v1 field unchanged
 
 

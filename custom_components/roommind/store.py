@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import time
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -98,6 +99,24 @@ def _migrate_room(room: dict) -> dict:
 
 _ORPHAN_SETTINGS_KEYS = ("heating_threshold", "cooling_threshold")
 
+# fork-hook: H11 (S19) - one ceiling for every override, whichever path writes it
+OVERRIDE_MAX_SECONDS = 24 * 3600
+
+
+def _clamp_override_until(room: dict, now: float | None = None) -> bool:
+    """Bound an active override end to now + 24 h. Returns True when it changed."""
+    if room.get("override_heat") is None and room.get("override_cool") is None:
+        return False
+    now = time.time() if now is None else now
+    until = room.get("override_until")
+    if until is not None and until <= now:
+        return False  # already over; do not bring it back
+    limit = now + OVERRIDE_MAX_SECONDS
+    if until is None or until > limit:
+        room["override_until"] = limit
+        return True
+    return False
+
 
 class RoomMindStore:
     """Manage room configuration storage for RoomMind."""
@@ -131,6 +150,7 @@ class RoomMindStore:
         device_migrated = 0
         hp_migrated = 0
         override_migrated = 0
+        override_end_migrated = 0
         for room in self._data.values():
             if "devices" not in room:
                 ensure_room_has_devices(room)
@@ -144,8 +164,18 @@ class RoomMindStore:
                 _migrate_room_temps(room)
                 _migrate_override_fields(room)
                 override_migrated += 1
+            # fork-hook: H11 (S19) - a stored override without an end starts bounded
+            if _clamp_override_until(room):
+                override_end_migrated += 1
         orphan_settings_removed = [k for k in _ORPHAN_SETTINGS_KEYS if self._settings.pop(k, None) is not None]
-        if device_migrated or hp_migrated or override_migrated or orphan_settings_removed or thermal_dropped:
+        if (
+            device_migrated
+            or hp_migrated
+            or override_migrated
+            or override_end_migrated
+            or orphan_settings_removed
+            or thermal_dropped
+        ):
             await self._async_save()
         if device_migrated:
             _LOGGER.info("Migrated %d room(s) to unified device model", device_migrated)
@@ -153,6 +183,8 @@ class RoomMindStore:
             _LOGGER.info("Migrated %d room(s) from heat_pump to ac device type", hp_migrated)
         if override_migrated:
             _LOGGER.info("Migrated %d room(s) to split override heat/cool", override_migrated)
+        if override_end_migrated:
+            _LOGGER.info("Bounded %d stored override(s) to 24 hours", override_end_migrated)
         if orphan_settings_removed:
             _LOGGER.info("Removed orphan setting(s): %s", ", ".join(orphan_settings_removed))
 
@@ -381,6 +413,8 @@ class RoomMindStore:
             changes["override_home_seen"] = False
 
         self._data[area_id].update(changes)
+        # fork-hook: H11 (S19) - every override written through the store ends within 24 h
+        _clamp_override_until(self._data[area_id])
         await self._async_save()
         return self._data[area_id]
 

@@ -331,6 +331,11 @@ export class RoomMindRoomCard extends LitElement {
     return this.hass.user?.is_admin === true;
   }
 
+  /** Comfort/eco targets are a configuration write: only admins may edit them (S21). */
+  private _canConfigure(): boolean {
+    return this.hass.user?.is_admin === true;
+  }
+
   private _roomPath(): string {
     return `/roommind/room/${encodeURIComponent(this._config?.area ?? "")}`;
   }
@@ -645,6 +650,7 @@ export class RoomMindRoomCard extends LitElement {
                 t[heatKey],
                 (v) => this._editTemps(room, heatKey, v),
                 auto ? "mdi:fire" : undefined,
+                !this._canConfigure(),
               )
             : nothing
         }
@@ -655,6 +661,7 @@ export class RoomMindRoomCard extends LitElement {
                 t[coolKey],
                 (v) => this._editTemps(room, coolKey, v),
                 auto ? "mdi:snowflake" : undefined,
+                !this._canConfigure(),
               )
             : nothing
         }
@@ -695,8 +702,23 @@ export class RoomMindRoomCard extends LitElement {
     valueC: number,
     onChange: (v: number) => void,
     sideIcon?: string,
+    readOnly = false,
   ) {
     const l = this._lang;
+    if (readOnly) {
+      return html`
+        <div class="stepper readonly" role="group" aria-label=${label}>
+          <span class="value" aria-live="polite"
+            >${
+              sideIcon
+                ? html`<ha-icon class="side-icon" icon=${sideIcon} aria-hidden="true"></ha-icon>`
+                : nothing
+            }${formatTempLocale(valueC, this.hass, 0, 1)}
+            ${tempUnit(this.hass)}</span
+          >
+        </div>
+      `;
+    }
     return html`
       <div class="stepper" role="group" aria-label=${label}>
         <button

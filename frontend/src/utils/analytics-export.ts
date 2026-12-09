@@ -19,7 +19,6 @@ const COLUMNS = [
   "humidity",
   "heat_target",
   "cool_target",
-  "target_reason",
   "mold_boost",
   "price",
   "price_level",

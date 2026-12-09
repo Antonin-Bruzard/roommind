@@ -1107,9 +1107,10 @@ class RoomMindCoordinator(DataUpdateCoordinator):
             band[0],
             band[1],
         )
-        await self.hass.data[DOMAIN]["store"].async_update_room(area_id, override)
+        # fork-hook: H11 (S19) - use the stored room so this cycle already sees the bounded end
+        saved = await self.hass.data[DOMAIN]["store"].async_update_room(area_id, override)
         self.clear_override_seed(area_id)
-        return {**room, **override}
+        return saved if isinstance(saved, dict) else {**room, **override}
 
     def _setpoint_tolerances(self, state: Any) -> tuple[float, float]:
         """Smallest setpoint change that counts, and how far a device may round a sent value.
