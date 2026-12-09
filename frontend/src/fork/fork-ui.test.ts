@@ -137,6 +137,26 @@ describe("pills", () => {
     expect(text(guest)).not.toContain("Wake-up");
   });
 
+  test("non-admin: end_date attribute shows the date; missing switch shows nothing", async () => {
+    const states = baseStates();
+    states["switch.roommind_guest_mode"] = state("on", {
+      guest_rooms: ["piece_invites"],
+      end_date: "2026-12-14",
+    });
+    const { hass, callWS } = makeHass({ admin: false, config: CONFIG, states });
+    const pill = await mount<RsForkPills>("rs-fork-pills", { hass, areaId: "piece_invites" });
+    expect(text(pill)).toContain("14");
+    const none = baseStates();
+    delete none["switch.roommind_guest_mode"];
+    const bare = makeHass({ admin: false, config: CONFIG, states: none });
+    const empty = await mount<RsForkPills>("rs-fork-pills", {
+      hass: bare.hass,
+      areaId: "piece_invites",
+    });
+    expect(empty.shadowRoot!.querySelector(".pill")).toBeNull();
+    expect(callWS).not.toHaveBeenCalled();
+  });
+
   test("non-admin: guest pill from the switch attributes, no wake, no fork call", async () => {
     const states = baseStates();
     states["switch.roommind_guest_mode"] = state("on", { guest_rooms: ["piece_invites"] });
