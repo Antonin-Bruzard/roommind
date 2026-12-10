@@ -14,6 +14,7 @@ le planning amont reste inchange (A9, S14).
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from typing import Any
 
@@ -25,6 +26,25 @@ MAX_NEXT_ALARMS = 24
 
 #: Cles acceptees dans un element de ``next_alarms`` (capteur Garmin Connect).
 _ALARM_TIME_KEYS = ("timestamp", "datetime", "time", "alarm", "date_time")
+
+#: Actions possibles pour le creneau du matin d'une piece.
+ACTION_NONE = "none"
+ACTION_WAKE = "wake"
+ACTION_REMOVE = "remove"
+
+
+@dataclass(frozen=True)
+class WakeDecision:
+    """Decision du fork pour le creneau du matin, partagee par H3 et H4.
+
+    ``action`` vaut ``ACTION_WAKE`` (demarrer au reveil ``wake``),
+    ``ACTION_REMOVE`` (retirer le creneau du matin, retour en eco) ou
+    ``ACTION_NONE`` (planning inchange). Le calcul de la decision est le meme
+    pour les deux accroches : seule l'ecriture dans les blocs difere.
+    """
+
+    action: str
+    wake: datetime | None = None
 
 
 def parse_wake_timestamp(value: Any) -> datetime | None:
@@ -153,6 +173,48 @@ def select_room_wake(person_wakes: Iterable[datetime | None]) -> datetime | None
         if wake is not None and (best is None or wake < best):
             best = wake
     return best
+
+
+def _retained_in_window(
+    wake: datetime,
+    now: datetime,
+    *,
+    window_start_minutes: int,
+    window_end_minutes: int,
+) -> bool:
+    """Vrai si un reveil retenu tombe aujourd'hui dans la fenetre du matin."""
+    if wake.tzinfo is None or _local_date(wake) != _local_date(now):
+        return False
+    minutes = wake.hour * 60 + wake.minute
+    return window_start_minutes <= minutes < window_end_minutes
+
+
+def decide_room_wake(
+    present_wake: datetime | None,
+    absent_retained_wakes: Iterable[datetime],
+    *,
+    now: datetime,
+    window_start_minutes: int,
+    window_end_minutes: int,
+) -> WakeDecision:
+    """Decision du matin pour une piece (A9, ADR-021).
+
+    Un reveil des presents garde le comportement historique : le creneau
+    demarre au reveil le plus tot. Sans reveil des presents, un reveil retenu
+    d'une personne absente, aujourd'hui et dans la fenetre, retire le creneau
+    du matin (retour en eco). Sinon le planning reste inchange.
+    """
+    if present_wake is not None:
+        return WakeDecision(ACTION_WAKE, present_wake)
+    for wake in absent_retained_wakes:
+        if _retained_in_window(
+            wake,
+            now,
+            window_start_minutes=window_start_minutes,
+            window_end_minutes=window_end_minutes,
+        ):
+            return WakeDecision(ACTION_REMOVE)
+    return WakeDecision(ACTION_NONE)
 
 
 def _block_seconds(value: Any) -> int | None:
@@ -307,6 +369,151 @@ def wake_matches_blocks(
         return False
     start = _block_seconds(block.get("from"))
     return start == wake.hour * 3600 + wake.minute * 60 + wake.second
+
+
+def remove_morning_block(
+    schedule_blocks: Any,
+    *,
+    now: datetime,
+    window_start_minutes: int,
+    window_end_minutes: int,
+) -> Any:
+    """Planning hebdomadaire sans le creneau du matin du jour, ou l'entree telle quelle.
+
+    Retire le premier bloc du jour qui commence dans la fenetre ; les autres
+    blocs du jour et les autres jours restent identiques. Une copie est
+    renvoyee : le cache amont n'est jamais mute (S20). Sans bloc eligible,
+    l'objet recu est renvoye inchange.
+    """
+    if not isinstance(schedule_blocks, Mapping):
+        return schedule_blocks
+    day = WEEKDAYS[now.weekday()]
+    day_blocks = schedule_blocks.get(day)
+    index = find_morning_block(
+        day_blocks,
+        window_start_minutes=window_start_minutes,
+        window_end_minutes=window_end_minutes,
+    )
+    if index is None or not isinstance(day_blocks, list):
+        return schedule_blocks
+    result = dict(schedule_blocks)
+    result[day] = [block for position, block in enumerate(day_blocks) if position != index]
+    return result
+
+
+def apply_decision_to_schedule(
+    decision: WakeDecision,
+    schedule_blocks: Any,
+    *,
+    now: datetime,
+    window_start_minutes: int,
+    window_end_minutes: int,
+    min_comfort_minutes: int,
+) -> Any:
+    """Applique la decision du matin aux blocs, ou renvoie l'entree telle quelle.
+
+    H3 et H4 partagent la meme decision : H3 utilise cette fonction pour ecrire
+    les blocs, H4 la verification ``decision_matches_blocks`` ci-dessous.
+    """
+    if decision.action == ACTION_WAKE and decision.wake is not None:
+        return apply_wake_to_schedule(
+            schedule_blocks,
+            decision.wake,
+            now=now,
+            window_start_minutes=window_start_minutes,
+            window_end_minutes=window_end_minutes,
+            min_comfort_minutes=min_comfort_minutes,
+        )
+    if decision.action == ACTION_REMOVE:
+        return remove_morning_block(
+            schedule_blocks,
+            now=now,
+            window_start_minutes=window_start_minutes,
+            window_end_minutes=window_end_minutes,
+        )
+    return schedule_blocks
+
+
+def _active_block_index(day_blocks: Any, now_seconds: int) -> int | None:
+    if not isinstance(day_blocks, list):
+        return None
+    for index, block in enumerate(day_blocks):
+        if not isinstance(block, Mapping):
+            continue
+        start = _block_seconds(block.get("from"))
+        end = _block_seconds(block.get("to"))
+        if start is not None and end is not None and start <= now_seconds < end:
+            return index
+    return None
+
+
+def morning_block_removed(
+    schedule_blocks: Any,
+    *,
+    now: datetime,
+    window_start_minutes: int,
+    window_end_minutes: int,
+) -> bool:
+    """Vrai si le creneau du matin a ete retire des blocs recus.
+
+    Analyse les blocs ajustes sans les blocs d'origine (H4 recoit la sortie de
+    H3). Le retrait est constate quand le premier bloc de la fenetre est encore
+    dans le futur, ou qu'aucun bloc de la fenetre ne reste : le creneau du
+    matin, qui commencait auparavant, n'est plus la. Un bloc de la fenetre
+    deja commence (actif ou passe) signifie que le creneau du matin est encore
+    present ; H4 ne doit alors pas forcer l'arret.
+    """
+    if not isinstance(schedule_blocks, Mapping):
+        return False
+    day_blocks = schedule_blocks.get(WEEKDAYS[now.weekday()])
+    if not isinstance(day_blocks, list):
+        return False
+    now_seconds = now.hour * 3600 + now.minute * 60 + now.second
+    index = find_morning_block(
+        day_blocks,
+        window_start_minutes=window_start_minutes,
+        window_end_minutes=window_end_minutes,
+    )
+    if index is None:
+        return _active_block_index(day_blocks, now_seconds) is None
+    block = day_blocks[index]
+    if not isinstance(block, Mapping):
+        return False
+    start = _block_seconds(block.get("from"))
+    if start is None:
+        return False
+    return start > now_seconds
+
+
+def decision_matches_blocks(
+    decision: WakeDecision,
+    schedule_blocks: Any,
+    *,
+    now: datetime,
+    window_start_minutes: int,
+    window_end_minutes: int,
+) -> bool:
+    """Vrai si les blocs recus refletent bien la decision du matin (H4).
+
+    Symetrique de ``wake_matches_blocks`` pour un reveil : un reveil doit avoir
+    demarre le creneau du matin, un retrait doit l'avoir fait disparaitre.
+    """
+    if decision.action == ACTION_WAKE and decision.wake is not None:
+        return wake_matches_blocks(
+            schedule_blocks,
+            decision.wake,
+            now=now,
+            window_start_minutes=window_start_minutes,
+            window_end_minutes=window_end_minutes,
+        )
+    if decision.action == ACTION_REMOVE:
+        return morning_block_removed(
+            schedule_blocks,
+            now=now,
+            window_start_minutes=window_start_minutes,
+            window_end_minutes=window_end_minutes,
+        )
+    return False
 
 
 def wake_window_minutes(config: Mapping[str, Any]) -> tuple[int, int]:

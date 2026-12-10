@@ -24,12 +24,15 @@ from homeassistant.util import dt as dt_util
 from ...const import DOMAIN
 from ...utils.schedule_utils import find_active_block
 from ..logic.wake import (
-    apply_wake_to_schedule,
+    ACTION_NONE,
+    WakeDecision,
+    apply_decision_to_schedule,
+    decide_room_wake,
+    decision_matches_blocks,
     parse_wake_timestamp,
     select_person_wake,
     select_room_wake,
     source_wake_candidates,
-    wake_matches_blocks,
     wake_window_minutes,
 )
 from ..store import PENDING_ENTITIES_KEY, SIGNAL_FORK_UPDATED
@@ -77,28 +80,31 @@ def _retained_wakeup(store: ForkStore, person_entity: str, now: datetime) -> dat
     return None if parsed is None else cast(datetime, dt_util.as_local(parsed))
 
 
-async def _compute_room_wake(
+def _evaluate_room(
     hass: HomeAssistant,
     store: ForkStore,
     config: Mapping[str, Any],
     now: datetime,
-    *,
-    remember: bool,
-) -> datetime | None:
-    """Reveil du jour de la piece.
+) -> tuple[WakeDecision, list[tuple[str, datetime]]]:
+    """Decision du matin d'une piece et reveils retenus a persister.
 
-    Seules les personnes presentes comptent (A9). Tant que le reveil retenu
-    est futur, les sources sont relues et remplacent le retenu si besoin ; il
-    n'est reecrit que s'il change. Une fois l'heure passee, le retenu fait foi
-    et survit au passage de la source a l'alarme suivante (A10).
+    Seules les personnes presentes comptent pour un reveil (A9). Tant que le
+    reveil retenu est futur, les sources sont relues et remplacent le retenu si
+    besoin ; il n'est reecrit que s'il change (A10). Les personnes absentes ne
+    fournissent que leur reveil retenu, pour la regle de retour en eco au
+    depart (ADR-021). Le calcul est commun a H3 et H4.
     """
     window_start, window_end = wake_window_minutes(config)
     person_wakes: list[datetime | None] = []
+    absent_retained: list[datetime] = []
+    to_remember: list[tuple[str, datetime]] = []
     for person in config.get("persons", []):
         person_entity = person["person_entity"]
-        if not _person_present(hass, person_entity):
-            continue
         retained = _retained_wakeup(store, person_entity, now)
+        if not _person_present(hass, person_entity):
+            if retained is not None:
+                absent_retained.append(retained)
+            continue
         candidates: list[datetime] = []
         for source in person.get("sources", []):
             candidates.extend(_source_candidates(hass, source))
@@ -112,9 +118,32 @@ async def _compute_room_wake(
         if selected is None:
             continue
         person_wakes.append(selected)
-        if remember and selected != retained:
-            await store.async_remember_wakeup(person_entity, now.date(), selected)
-    return select_room_wake(person_wakes)
+        if selected != retained:
+            to_remember.append((person_entity, selected))
+    decision = decide_room_wake(
+        select_room_wake(person_wakes),
+        absent_retained,
+        now=now,
+        window_start_minutes=window_start,
+        window_end_minutes=window_end,
+    )
+    return decision, to_remember
+
+
+async def _compute_room_decision(
+    hass: HomeAssistant,
+    store: ForkStore,
+    config: Mapping[str, Any],
+    now: datetime,
+    *,
+    remember: bool,
+) -> WakeDecision:
+    """Decision du matin, en memorisant les reveils retenus quand demande."""
+    decision, to_remember = _evaluate_room(hass, store, config, now)
+    if remember:
+        for person_entity, wake in to_remember:
+            await store.async_remember_wakeup(person_entity, now.date(), wake)
+    return decision
 
 
 def _wake_persons(store: ForkStore) -> list[str]:
@@ -198,7 +227,7 @@ async def async_adjust_schedule_blocks(
     *,
     now: datetime | None = None,
 ) -> dict | None:
-    """Decale le premier creneau confort du matin sur le reveil du jour (H3)."""
+    """Decale ou retire le premier creneau confort du matin selon la decision (H3)."""
     store = get_fork_store(hass)
     if store is None:
         return schedule_blocks
@@ -206,15 +235,15 @@ async def async_adjust_schedule_blocks(
     if not config:
         return schedule_blocks
     local_now = _local_now(now)
-    wake = await _compute_room_wake(hass, store, config, local_now, remember=True)
-    if wake is None or schedule_blocks is None:
+    decision = await _compute_room_decision(hass, store, config, local_now, remember=True)
+    if decision.action == ACTION_NONE or schedule_blocks is None:
         return schedule_blocks
     window_start, window_end = wake_window_minutes(config)
     return cast(
         "dict | None",
-        apply_wake_to_schedule(
+        apply_decision_to_schedule(
+            decision,
             schedule_blocks,
-            wake,
             now=local_now,
             window_start_minutes=window_start,
             window_end_minutes=window_end,
@@ -232,7 +261,7 @@ def resolve_schedule_block_state(
     *,
     now: datetime | None = None,
 ) -> tuple[bool, bool]:
-    """Deduit l'on/off des blocs ajustes quand le reveil y a ete applique (H4)."""
+    """Deduit l'on/off des blocs ajustes quand la decision y a ete appliquee (H4)."""
     store = get_fork_store(hass)
     if store is None or schedule_blocks is None:
         return state_unavailable, state_on
@@ -240,13 +269,13 @@ def resolve_schedule_block_state(
     if not config:
         return state_unavailable, state_on
     local_now = _local_now(now)
-    wake = _room_wake_without_remembering(hass, store, config, local_now)
-    if wake is None:
+    decision, _ = _evaluate_room(hass, store, config, local_now)
+    if decision.action == ACTION_NONE:
         return state_unavailable, state_on
     window_start, window_end = wake_window_minutes(config)
-    if not wake_matches_blocks(
+    if not decision_matches_blocks(
+        decision,
         schedule_blocks,
-        wake,
         now=local_now,
         window_start_minutes=window_start,
         window_end_minutes=window_end,
@@ -254,35 +283,6 @@ def resolve_schedule_block_state(
         return state_unavailable, state_on
     active = find_active_block(schedule_blocks, local_now.timestamp())
     return False, active is not None
-
-
-def _room_wake_without_remembering(
-    hass: HomeAssistant,
-    store: ForkStore,
-    config: Mapping[str, Any],
-    now: datetime,
-) -> datetime | None:
-    """Reveil de la piece sans ecrire dans le store (H4 est synchrone)."""
-    window_start, window_end = wake_window_minutes(config)
-    person_wakes: list[datetime | None] = []
-    for person in config.get("persons", []):
-        person_entity = person["person_entity"]
-        if not _person_present(hass, person_entity):
-            continue
-        retained = _retained_wakeup(store, person_entity, now)
-        candidates: list[datetime] = []
-        for source in person.get("sources", []):
-            candidates.extend(_source_candidates(hass, source))
-        person_wakes.append(
-            select_person_wake(
-                candidates,
-                retained=retained,
-                now=now,
-                window_start_minutes=window_start,
-                window_end_minutes=window_end,
-            )
-        )
-    return select_room_wake(person_wakes)
 
 
 async def async_setup_entities(
