@@ -434,9 +434,7 @@ def apply_decision_to_schedule(
     return schedule_blocks
 
 
-def _active_block_index(day_blocks: Any, now_seconds: int) -> int | None:
-    if not isinstance(day_blocks, list):
-        return None
+def _active_block_index(day_blocks: list[Any], now_seconds: int) -> int | None:
     for index, block in enumerate(day_blocks):
         if not isinstance(block, Mapping):
             continue
@@ -476,13 +474,11 @@ def morning_block_removed(
     )
     if index is None:
         return _active_block_index(day_blocks, now_seconds) is None
+    # ``find_morning_block`` ne renvoie que des blocs ``Mapping`` dont ``from``
+    # est lisible : aucune garde defensive n'est atteignable ici.
     block = day_blocks[index]
-    if not isinstance(block, Mapping):
-        return False
     start = _block_seconds(block.get("from"))
-    if start is None:
-        return False
-    return start > now_seconds
+    return start is not None and start > now_seconds
 
 
 def decision_matches_blocks(
