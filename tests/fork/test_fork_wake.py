@@ -6,8 +6,9 @@ personne sont neutres (S11).
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime, time
-from unittest.mock import MagicMock, patch
+import copy
+from datetime import UTC, date, datetime, time, timedelta
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -18,7 +19,7 @@ from custom_components.roommind.const import DOMAIN
 from custom_components.roommind.fork import async_adjust_schedule_blocks as facade_adjust_blocks
 from custom_components.roommind.fork import wake as wake_adapter
 from custom_components.roommind.fork.logic import wake as logic
-from custom_components.roommind.fork.store import SECTION_WAKE
+from custom_components.roommind.fork.store import SECTION_WAKE, ForkStore
 from custom_components.roommind.fork.wake import RoomMindWakeSensor
 from custom_components.roommind.utils.schedule_utils import find_active_block
 
@@ -506,8 +507,8 @@ async def test_criterion4_passed_retained_wake_is_not_replaced_by_a_later_source
 
 
 @pytest.mark.asyncio
-async def test_criterion4_absent_person_with_a_retained_wake_no_longer_counts_for_the_room(hass, fork_store):
-    """m1 : la presence est verifiee avant d'utiliser le retenu ; l'entite garde la valeur."""
+async def test_criterion4_absent_person_retained_wake_removes_the_morning_slot(hass, fork_store):
+    """m1 : un retenu d'absent ne lance pas de confort, il retire le creneau ; l'entite garde la valeur."""
     now = datetime(2026, 6, 1, 3, 0, tzinfo=UTC)
     _attach(hass, await _configure(fork_store, [_person_source(PERSON_A, [SOURCE_A])]))
     retained = datetime(2026, 6, 1, 5, 50, tzinfo=UTC)
@@ -517,7 +518,9 @@ async def test_criterion4_absent_person_with_a_retained_wake_no_longer_counts_fo
 
     result = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
 
-    assert result is blocks
+    # ADR-021 : un retenu d'une personne absente ne lance pas un confort, il
+    # retire le creneau du matin ; l'entite garde la valeur retenue.
+    assert result[_day(now)] == []
     entity = RoomMindWakeSensor(hass, None, PERSON_A)
     with patch("custom_components.roommind.fork.wake.dt_util.now", return_value=now):
         assert entity.native_value == retained
@@ -679,7 +682,7 @@ async def test_criterion7_s14_fork_error_keeps_upstream_schedule_and_neutral_log
     _set_states(hass, {PERSON_A: ("home", None), SOURCE_A: ("2026-06-01T05:50:00+00:00", None)})
     blocks = _blocks(now)
 
-    async def _boom(*args, **kwargs):
+    def _boom(*args, **kwargs):
         raise RuntimeError("boom")
 
     with patch("custom_components.roommind.fork.wake.async_adjust_schedule_blocks", new=_boom):
@@ -860,3 +863,494 @@ def test_local_now_handles_naive_and_aware():
     patched = datetime(2026, 6, 1, 4, 0, tzinfo=UTC)
     with patch("custom_components.roommind.fork.wake.dt_util.now", return_value=patched):
         assert wake_adapter._local_now(None) == patched
+
+
+# ---------------------------------------------------------------------------
+# ADR-021 : retour en eco au depart de la personne reveillee (criteres 1 a 12)
+# ---------------------------------------------------------------------------
+
+
+def _morning_and_midday(now: datetime) -> dict:
+    return {
+        _day(now): [
+            {"from": "06:00:00", "to": "10:00:00", "data": {"heat_temperature": 21.0, "cool_temperature": 24.0}},
+            {"from": "10:00:00", "to": "12:00:00", "data": {"heat_temperature": 20.0, "cool_temperature": 25.0}},
+        ]
+    }
+
+
+def _two_persons() -> list[dict]:
+    return [_person_source(PERSON_A, [SOURCE_A]), _person_source(PERSON_B, [SOURCE_B])]
+
+
+@pytest.mark.asyncio
+async def test_departure1_wake_of_present_person_starts_the_slot(hass, fork_store):
+    """Critere 1 : A presente sans reveil, B presente reveillee 06:24 -> confort depuis 06:24."""
+    now = datetime(2026, 6, 1, 7, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: ("home", None),
+            SOURCE_B: ("2026-06-02T06:24:00+00:00", None),
+        },
+    )
+    blocks = _morning_and_midday(now)
+
+    result = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    assert result[_day(now)][0]["from"] == "06:24:00"
+    assert result[_day(now)][0]["to"] == "10:00:00"
+
+
+@pytest.mark.asyncio
+async def test_departure2_departure_removes_morning_slot_and_next_block_applies(hass, fork_store):
+    """Critere 2 : B absente a 08:00 -> hors creneau ; a 10:30 le bloc 10:00-12:00 s'applique."""
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: ("not_home", None),
+            SOURCE_B: ("2026-06-02T06:24:00+00:00", None),
+        },
+    )
+    blocks = _morning_and_midday(now)
+
+    adjusted = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    day_blocks = adjusted[_day(now)]
+    assert [block["from"] for block in day_blocks] == ["10:00:00"]
+    assert wake_adapter.resolve_schedule_block_state(hass, {"area_id": AREA}, adjusted, False, True, now=now) == (
+        False,
+        False,
+    )
+
+    later = datetime(2026, 6, 1, 10, 30, tzinfo=UTC)
+    adjusted_later = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=later)
+    assert [block["from"] for block in adjusted_later[_day(now)]] == ["10:00:00"]
+    assert wake_adapter.resolve_schedule_block_state(
+        hass, {"area_id": AREA}, adjusted_later, False, True, now=later
+    ) == (False, True)
+
+
+@pytest.mark.asyncio
+async def test_departure3_returning_person_restores_comfort(hass, fork_store):
+    """Critere 3 : B revient a 08:30 -> confort jusqu'a 10:00."""
+    now = datetime(2026, 6, 1, 8, 30, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: ("home", None),
+            SOURCE_B: ("2026-06-02T06:24:00+00:00", None),
+        },
+    )
+    blocks = _morning_and_midday(now)
+
+    adjusted = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    assert adjusted[_day(now)][0]["from"] == "06:24:00"
+    assert adjusted[_day(now)][0]["to"] == "10:00:00"
+    assert wake_adapter.resolve_schedule_block_state(hass, {"area_id": AREA}, adjusted, False, True, now=now) == (
+        False,
+        True,
+    )
+
+
+@pytest.mark.asyncio
+async def test_departure4_present_wake_still_wins_over_departure(hass, fork_store):
+    """Critere 4 : A reveillee 09:00, B partie 08:00 -> eco 08:00-09:00, confort 09:00-10:00."""
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    _attach(
+        hass,
+        await _configure(fork_store, [_person_source(PERSON_A, [SOURCE_A]), _person_source(PERSON_B, [SOURCE_B])]),
+    )
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 0, tzinfo=UTC))
+    _set_states(
+        hass,
+        {PERSON_A: ("home", None), PERSON_B: ("not_home", None), SOURCE_A: ("2026-06-01T09:00:00+00:00", None)},
+    )
+    blocks = _morning_and_midday(now)
+
+    adjusted = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    assert adjusted[_day(now)][0]["from"] == "09:00:00"
+    assert wake_adapter.resolve_schedule_block_state(hass, {"area_id": AREA}, adjusted, False, True, now=now) == (
+        False,
+        False,
+    )
+    nine_thirty = datetime(2026, 6, 1, 9, 30, tzinfo=UTC)
+    assert wake_adapter.resolve_schedule_block_state(
+        hass, {"area_id": AREA}, adjusted, False, True, now=nine_thirty
+    ) == (False, True)
+
+
+@pytest.mark.asyncio
+async def test_departure5_absent_since_yesterday_keeps_planning(hass, fork_store):
+    """Critere 5 : B absente depuis la veille (sans reveil retenu), A sans reveil -> planning inchange."""
+    now = datetime(2026, 6, 1, 7, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: ("not_home", None),
+            SOURCE_B: ("unavailable", None),
+        },
+    )
+    blocks = _morning_and_midday(now)
+
+    result = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    assert result is blocks
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("day_offset", "hour", "minute"),
+    [
+        (-1, 6, 24),  # retenu date d'hier
+        (0, 12, 0),  # retenu hors fenetre (apres 11:00)
+        (0, 3, 30),  # retenu avant la fenetre (avant 04:00)
+    ],
+)
+async def test_departure6_retained_yesterday_or_out_of_window_keeps_planning(
+    hass, fork_store, day_offset, hour, minute
+):
+    """Critere 6 : retenu d'hier ou hors fenetre (avant/apres) -> planning inchange."""
+    now = datetime(2026, 6, 1, 7, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    retained_day = now.date() + timedelta(days=day_offset)
+    await fork_store.async_remember_wakeup(
+        PERSON_B, retained_day, datetime.combine(retained_day, time(hour, minute), tzinfo=UTC)
+    )
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: ("not_home", None),
+            SOURCE_B: ("unavailable", None),
+        },
+    )
+    blocks = _morning_and_midday(now)
+
+    result = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    assert result is blocks
+
+
+@pytest.mark.asyncio
+async def test_departure7_retained_reloaded_from_storage_still_removes_slot(hass, fork_store):
+    """Critere 7 : un nouveau store recharge depuis le stockage garde le retenu et retire le creneau."""
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+    stored = copy.deepcopy(fork_store._store.async_save.call_args.args[0])
+
+    reloaded = ForkStore(hass)
+    reloaded._store = AsyncMock()
+    reloaded._store.async_load = AsyncMock(return_value=stored)
+    reloaded._store.async_save = AsyncMock()
+    await reloaded.async_load()
+    assert reloaded.get_retained_wakeup(PERSON_B, now.date()) == "2026-06-01T06:24:00+00:00"
+    _attach(hass, reloaded)
+
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: ("not_home", None),
+            SOURCE_B: ("2026-06-02T06:24:00+00:00", None),
+        },
+    )
+
+    result = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, _morning_and_midday(now), now=now)
+
+    assert [block["from"] for block in result[_day(now)]] == ["10:00:00"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("presence", ["unknown", "unavailable"])
+async def test_departure8_unknown_presence_counts_as_present(hass, fork_store, presence):
+    """Critere 8 : position unknown/unavailable -> B presente, confort maintenu."""
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: (presence, None),
+            SOURCE_B: ("2026-06-02T06:24:00+00:00", None),
+        },
+    )
+
+    result = await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, _morning_and_midday(now), now=now)
+
+    assert result[_day(now)][0]["from"] == "06:24:00"
+
+
+@pytest.mark.asyncio
+async def test_departure9_unconfigured_absent_person_or_room_has_no_effect(hass, fork_store):
+    """Critere 9 (A8) : personne absente non configuree ou piece sans reveil -> aucun effet."""
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, [_person_source(PERSON_A, [SOURCE_A])]))
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+    _set_states(hass, {PERSON_A: ("home", None), SOURCE_A: ("unavailable", None), PERSON_B: ("not_home", None)})
+    blocks = _morning_and_midday(now)
+
+    assert await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now) is blocks
+    assert (
+        await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": "piece_sans_reveil"}, blocks, now=now)
+        is blocks
+    )
+
+
+def test_departure10_removal_gives_eco_on_heat_and_cool_and_keeps_priorities(hass):
+    """Critere 10 (A24) : retrait -> eco ou extinction des deux cotes ; override et vacances priment."""
+    from custom_components.roommind.utils.schedule_utils import make_target_resolver
+
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    blocks = _morning_and_midday(now)
+    removed = logic.remove_morning_block(blocks, now=now, window_start_minutes=240, window_end_minutes=660)
+    room = {"comfort_heat": 21.0, "comfort_cool": 24.0, "eco_heat": 16.0, "eco_cool": 28.0}
+    ts = now.timestamp()
+
+    eco = make_target_resolver(removed, room, {})(ts)
+    assert (eco.heat, eco.cool) == (16.0, 28.0)
+
+    turned_off = make_target_resolver(removed, room, {"schedule_off_action": "off"})(ts)
+    assert (turned_off.heat, turned_off.cool) == (None, None)
+
+    overridden = make_target_resolver(
+        removed, {**room, "override_until": ts + 3600, "override_heat": 22.0, "override_cool": 20.0}, {}
+    )(ts)
+    assert (overridden.heat, overridden.cool) == (22.0, 20.0)
+
+    vacation = make_target_resolver(removed, room, {"vacation_until": ts + 3600, "vacation_temp": 17.0})(ts)
+    assert vacation.heat == 17.0
+
+
+@pytest.mark.asyncio
+@pytest.mark.freeze_time("2026-06-01 08:00:00", tz_offset=0)
+@pytest.mark.parametrize(
+    ("off_action", "expected_temp", "expected_force_off"),
+    [("eco", 15.0, False), ("off", None, True)],
+)
+async def test_departure10_coordinator_h3_h4_with_schedule_entity_on(
+    hass, fork_store, mock_config_entry, off_action, expected_temp, expected_force_off
+):
+    """Critere 10 : H3+H4 via le coordinateur, entite schedule encore 'on' -> eco ou extinction."""
+    from tests.conftest import make_mock_states_get
+    from tests.coordinator.conftest import SAMPLE_ROOM, _create_coordinator, _make_store_mock
+
+    area = "living_room_abc12345"
+    room = {
+        **SAMPLE_ROOM,
+        "area_id": area,
+        "climate_mode": "heat_only",
+        "comfort_heat": 20.0,
+        "comfort_temp": 20.0,
+        "eco_heat": 15.0,
+        "eco_temp": 15.0,
+    }
+    main_store = _make_store_mock({area: room}, settings={"schedule_off_action": off_action})
+    hass.data = {DOMAIN: {"store": main_store, "fork": fork_store}}
+    await fork_store.async_set_section(
+        SECTION_WAKE,
+        {
+            "rooms": {
+                area: {
+                    "persons": _two_persons(),
+                    "window_start": "04:00:00",
+                    "window_end": "11:00:00",
+                    "min_comfort_minutes": 60,
+                }
+            }
+        },
+    )
+    await fork_store.async_remember_wakeup(PERSON_B, dt_util.now().date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+
+    schedule_data = {
+        day: [
+            {"from": "06:00:00", "to": "10:00:00", "data": {"heat_temperature": 21.0}},
+            {"from": "10:00:00", "to": "12:00:00", "data": {"heat_temperature": 20.0}},
+        ]
+        for day in logic.WEEKDAYS
+    }
+
+    async def get_schedule(domain, service, data=None, **kwargs):
+        if domain == "schedule" and service == "get_schedule":
+            entity_id = (data or {}).get("entity_id", "")
+            return {entity_id: schedule_data}
+        return None
+
+    hass.services.async_call = AsyncMock(side_effect=get_schedule)
+    hass.states.get = MagicMock(
+        side_effect=make_mock_states_get(
+            temp="22.0",
+            schedule_state="on",
+            schedule_attrs={},
+            person_states={PERSON_A: "home", PERSON_B: "not_home"},
+            extra={SOURCE_A: ("unavailable", None), SOURCE_B: ("2026-06-02T06:24:00+00:00", None)},
+        )
+    )
+
+    coordinator = _create_coordinator(hass, mock_config_entry)
+    result = await coordinator._async_update_data()
+
+    room_state = result["rooms"][area]
+    assert room_state["target_temp"] == expected_temp
+    assert room_state["force_off"] is expected_force_off
+
+
+def test_departure11_no_preheat_to_removed_block_but_next_block_kept(hass):
+    """Critere 11 : sur le chemin reel de prechauffage, pas de montee vers le bloc retire."""
+    from custom_components.roommind.control.mpc_controller import MODE_HEATING, MODE_IDLE
+    from custom_components.roommind.control.mpc_optimizer import MPCOptimizer, preheat_lead_blocks
+    from custom_components.roommind.control.thermal_model import RCModel
+    from custom_components.roommind.utils.schedule_utils import make_preheat_lead_resolver, make_target_resolver
+
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    blocks = _morning_and_midday(now)
+    for block in blocks[_day(now)]:
+        block["data"]["preheat"] = True
+    removed = logic.remove_morning_block(blocks, now=now, window_start_minutes=240, window_end_minutes=660)
+    room = {"comfort_heat": 21.0, "eco_heat": 16.0, "preheat_enabled": True}
+    model = RCModel(C=1.0, U=0.014, Q_heat=0.56, Q_cool=4.0)
+    dt_minutes = 5
+    start = now.timestamp()
+
+    def _plan(schedule_blocks: dict, horizon: int):
+        target = make_target_resolver(schedule_blocks, room, {})
+        lead = make_preheat_lead_resolver(schedule_blocks, room)
+        assert lead is not None
+        heat_series = [target(start + i * dt_minutes * 60).heat for i in range(horizon)]
+        lead_blocks = [preheat_lead_blocks(lead(start + i * dt_minutes * 60), dt_minutes) for i in range(horizon)]
+        optimizer = MPCOptimizer(model, can_heat=True, can_cool=False, preheat_lead_blocks=lead_blocks)
+        plan = optimizer.optimize(
+            T_room=17.0,
+            T_outdoor_series=[0.0] * horizon,
+            heat_target_series=[t if t is not None else 16.0 for t in heat_series],
+            dt_minutes=dt_minutes,
+        )
+        return heat_series, plan
+
+    # Horizon court (08:00 -> 09:40), avant le bloc suivant : rien ne doit prechauffer
+    # vers le bloc du matin retire.
+    heat_removed, plan_removed = _plan(removed, horizon=20)
+    assert heat_removed[0] == 16.0  # cible eco des le matin, pas 21
+    assert plan_removed.actions[0] == MODE_IDLE
+    assert MODE_HEATING not in plan_removed.actions
+
+    # Preuve negative : sans le retrait, la cible est le confort 21 et la piece chauffe.
+    heat_original, plan_original = _plan(blocks, horizon=20)
+    assert heat_original[0] == 21.0
+    assert plan_original.actions[0] == MODE_HEATING
+
+    # Horizon long jusqu'a 12:00 : le bloc suivant reste permis et peut prechauffer.
+    heat_next, plan_next = _plan(removed, horizon=48)
+    assert all(t == 16.0 for t in heat_next[:24])  # 08:00 -> 10:00 eco
+    assert heat_next[24] == 20.0  # bloc suivant 10:00-12:00
+    assert MODE_HEATING in plan_next.actions
+
+
+@pytest.mark.asyncio
+async def test_departure12_cache_untouched_and_neutral_on_error(hass, fork_store, caplog):
+    """Critere 12 (S9, S14, S20) : cache jamais mute, log neutre, erreur -> planning inchange."""
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    _attach(hass, await _configure(fork_store, _two_persons()))
+    await fork_store.async_remember_wakeup(PERSON_B, now.date(), datetime(2026, 6, 1, 6, 24, tzinfo=UTC))
+    _set_states(
+        hass,
+        {
+            PERSON_A: ("home", None),
+            SOURCE_A: ("unavailable", None),
+            PERSON_B: ("not_home", None),
+            SOURCE_B: ("2026-06-02T06:24:00+00:00", None),
+        },
+    )
+    blocks = _morning_and_midday(now)
+
+    await wake_adapter.async_adjust_schedule_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    assert len(blocks[_day(now)]) == 2
+    assert blocks[_day(now)][0]["from"] == "06:00:00"
+    assert "personne_a" not in caplog.text and "06:24" not in caplog.text
+
+    def _boom(*args, **kwargs):
+        raise RuntimeError("boom")
+
+    with patch("custom_components.roommind.fork.wake._evaluate_room", new=_boom):
+        result = await facade_adjust_blocks(hass, {"area_id": AREA}, blocks, now=now)
+
+    assert result is blocks
+
+
+def test_departure_logic_helpers_decide_and_detect():
+    """Couverture des fonctions pures : decisions et detection du retrait."""
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    wake = datetime(2026, 6, 1, 6, 24, tzinfo=UTC)
+    kwargs = dict(now=now, window_start_minutes=240, window_end_minutes=660)
+
+    assert logic.decide_room_wake(None, [], **kwargs).action == logic.ACTION_NONE
+    assert logic.decide_room_wake(wake, [], **kwargs).action == logic.ACTION_WAKE
+    out_of_window = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
+    assert logic.decide_room_wake(None, [out_of_window], **kwargs).action == logic.ACTION_NONE
+    naive = datetime(2026, 6, 1, 6, 24)  # retenu sans fuseau : ignore
+    assert logic.decide_room_wake(None, [naive], **kwargs).action == logic.ACTION_NONE
+    another_day = datetime(2026, 5, 31, 6, 24, tzinfo=UTC)  # retenu d'hier : ignore
+    assert logic.decide_room_wake(None, [another_day], **kwargs).action == logic.ACTION_NONE
+    assert logic.decide_room_wake(None, [wake], **kwargs).action == logic.ACTION_REMOVE
+
+    blocks = _morning_and_midday(now)
+    removed = logic.remove_morning_block(blocks, **kwargs)
+    assert logic.morning_block_removed(removed, **kwargs) is True
+    assert logic.morning_block_removed(blocks, **kwargs) is False
+    assert logic.morning_block_removed("bad", **kwargs) is False
+    assert logic.remove_morning_block("bad", **kwargs) == "bad"
+    assert (
+        logic.apply_decision_to_schedule(
+            logic.WakeDecision(logic.ACTION_NONE), blocks, **kwargs, min_comfort_minutes=60
+        )
+        is blocks
+    )
+
+
+def test_departure_decision_matches_blocks_for_removal_and_wake():
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    wake = datetime(2026, 6, 1, 6, 24, tzinfo=UTC)
+    kwargs = dict(now=now, window_start_minutes=240, window_end_minutes=660)
+    blocks = _morning_and_midday(now)
+    removed = logic.remove_morning_block(blocks, **kwargs)
+
+    assert logic.decision_matches_blocks(logic.WakeDecision(logic.ACTION_REMOVE), removed, **kwargs) is True
+    assert logic.decision_matches_blocks(logic.WakeDecision(logic.ACTION_REMOVE), blocks, **kwargs) is False
+    assert logic.decision_matches_blocks(logic.WakeDecision(logic.ACTION_WAKE, wake), blocks, **kwargs) is False
+    assert logic.decision_matches_blocks(logic.WakeDecision(logic.ACTION_NONE), blocks, **kwargs) is False
+
+
+def test_departure_removal_detection_handles_empty_active_and_bad_days():
+    now = datetime(2026, 6, 1, 8, 0, tzinfo=UTC)
+    kwargs = dict(now=now, window_start_minutes=240, window_end_minutes=660)
+
+    assert logic.morning_block_removed({_day(now): []}, **kwargs) is True
+    assert logic.morning_block_removed({_day(now): "bad"}, **kwargs) is False
+    assert logic.remove_morning_block({_day(now): "bad"}, **kwargs)[_day(now)] == "bad"
+    # Bloc hors fenetre encore actif : le creneau du matin reste a decider, pas de forcage.
+    active_outside = {_day(now): [None, {"from": "03:00:00", "to": "09:00:00"}]}
+    assert logic.morning_block_removed(active_outside, **kwargs) is False
