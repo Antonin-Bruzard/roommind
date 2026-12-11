@@ -197,3 +197,6 @@ def store(hass):
     s._store.async_load = AsyncMock(return_value=None)
     s._store.async_save = AsyncMock()
     return s
+
+
+# test: vérification des contrôles locaux
